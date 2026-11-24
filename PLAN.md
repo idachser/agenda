@@ -104,6 +104,7 @@
 - nginx: proxy на приложение, для `/mcp` — `proxy_buffering off`, увеличенные таймауты; static через nginx (`collectstatic`).
 - HTTPS (certbot или существующий сертификат), `DEBUG=False`, `ALLOWED_HOSTS`, `CSRF_TRUSTED_ORIGINS`, secure cookies.
 - SQLite в WAL-режиме, ежедневный бэкап.
+- Почта сейчас захардкожена в консоль (`MAILERS`); если понадобится отправка (сброс пароля, письма об ошибках) — вынести backend в env.
 - Скрипт/инструкция обновления (pull, `uv sync`, migrate, collectstatic, restart).
 - **Готово, когда:** UI доступен по HTTPS с логином, Claude Code работает с публичным `/mcp` по токену.
 

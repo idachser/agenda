@@ -28,5 +28,5 @@ extend-exclude = ["*/migrations/*"]
 select = ["E", "F", "I", "UP", "B", "DJ"]
 
 [tool.pytest.ini_options]
-DJANGO_SETTINGS_MODULE = "config.test_settings"
+addopts = "--ds=config.test_settings"
 testpaths = ["backlog"]

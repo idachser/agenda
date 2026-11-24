@@ -1,14 +1,14 @@
 import os
 
-# Assigned, not setdefault: values from the developer's shell or env file must not leak
-# into tests. AGENDA_ENV_FILE is dropped so settings never read the real env file.
-os.environ.pop("AGENDA_ENV_FILE", None)
+# Every AGENDA_ variable from the developer's shell is dropped (including AGENDA_ENV_FILE,
+# so the real env file is never read), then only test values are set.
+for name in [name for name in os.environ if name.startswith("AGENDA_")]:
+    del os.environ[name]
 os.environ.update(
     {
-        "SECRET_KEY": "test-secret-key",
-        "DEBUG": "False",
-        "ALLOWED_HOSTS": "testserver,localhost",
-        "DATABASE_URL": "sqlite://:memory:",
+        "AGENDA_SECRET_KEY": "test-secret-key",
+        "AGENDA_ALLOWED_HOSTS": "testserver,localhost",
+        "AGENDA_DATABASE_URL": "sqlite://:memory:",
     }
 )
 

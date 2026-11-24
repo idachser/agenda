@@ -1,14 +1,26 @@
 from pathlib import Path
 
 import environ
+from django.core.exceptions import ImproperlyConfigured
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
+# All app variables share the AGENDA_ prefix so test_settings can strip every one of them
+# without keeping a list in sync.
+ENV_PREFIX = "AGENDA_"
 env = environ.Env()
-if env_file := env.str("AGENDA_ENV_FILE", default=""):
-    environ.Env.read_env(env_file)
+env.prefix = ENV_PREFIX
 
-SECRET_KEY = env.str("SECRET_KEY")
+if env_file := env.str("ENV_FILE", default=""):
+    env_path = Path(env_file).expanduser()
+    # read_env only logs (to an unconfigured logger) when the file is missing.
+    if not env_path.is_file():
+        raise ImproperlyConfigured(f"{ENV_PREFIX}ENV_FILE points to a missing file: {env_path}")
+    environ.Env.read_env(env_path)
+
+SECRET_KEY = env.str("SECRET_KEY", default="").strip()
+if not SECRET_KEY:
+    raise ImproperlyConfigured(f"Set {ENV_PREFIX}SECRET_KEY to a non-empty value")
 DEBUG = env.bool("DEBUG", default=False)
 ALLOWED_HOSTS = env.list("ALLOWED_HOSTS", default=[])
 CSRF_TRUSTED_ORIGINS = env.list("CSRF_TRUSTED_ORIGINS", default=[])
@@ -52,8 +64,10 @@ TEMPLATES = [
 
 # In production the database must live in a data directory outside the code checkout,
 # so the in-repo SQLite default is only offered in DEBUG.
-if DEBUG:
-    DATABASES = {"default": env.db("DATABASE_URL", default=f"sqlite:///{BASE_DIR / 'db.sqlite3'}")}
+if DEBUG and not env.str("DATABASE_URL", default=""):
+    DATABASES = {
+        "default": {"ENGINE": "django.db.backends.sqlite3", "NAME": BASE_DIR / "db.sqlite3"}
+    }
 else:
     DATABASES = {"default": env.db("DATABASE_URL")}
 
