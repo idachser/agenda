@@ -10,19 +10,18 @@ Personal backlog system: Claude (claude.ai chat, iOS, Claude Code) stores projec
 
 - Work step by step from `PLAN.md`. Before each step, write its subplan into `PLAN.md` under that step, get it critiqued by Codex (`codex exec -s read-only`), then wait for user approval before coding.
 - After implementing: tests + ruff, then review with `/code-review` and `codex review` (Codex is read-only, never lets it edit). Present findings merged, marking agreement/disagreement.
-- Several small logical commits per step. Work on `main` (user's explicit choice for this repo).
+- Several small logical commits per step, made only after review and the user's OK. Work on `main` (user's explicit choice for this repo).
 - The local dev env file lives outside the repo (`~/.config/agenda/.env`, path passed via env var) so no agent can read it; `.env.example` in the repo documents the variables.
 
 ## Commands
 
-The project is not scaffolded yet (step 0 of `PLAN.md`). Planned tooling, uv-based, Python 3.13:
+uv project, Python 3.13, Django 6.1. Settings read env vars, all prefixed `AGENDA_`; locally set `AGENDA_ENV_FILE` to an env file outside the repo (see `.env.example`).
 
-- `uv sync` — install deps
-- `uv run manage.py runserver` / `uv run uvicorn config.asgi:application` — run (the ASGI entry also serves `/mcp`)
-- `uv run pytest` — all tests; `uv run pytest path/to/test_file.py::test_name` — single test
+- `uv sync` — install deps (`uv sync --frozen` on the server)
+- `uv run pytest` — all tests (uses `config.test_settings`, no env file needed); single test: `uv run pytest backlog/tests/test_smoke.py::test_admin_login_page_renders`
 - `uv run ruff check` / `uv run ruff format`
-
-Update this section once step 0 lands.
+- `DJANGO_SETTINGS_MODULE=config.test_settings uv run manage.py check` — check without an env file
+- `uv run manage.py runserver` / `uv run uvicorn config.asgi:application` — run (from step 3 the ASGI entry also serves `/mcp`)
 
 ## Architecture (decided)
 
