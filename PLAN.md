@@ -21,6 +21,41 @@
 - Django-проект `config`, app `backlog`, настройки из env, `.env.example`, `.gitignore`.
 - **Готово, когда:** `uv run manage.py check` проходит, `uv run pytest` запускается.
 
+#### Подплан шага 0
+
+Версии на 2026-11-24 (PyPI): Django 6.1.3 (последняя) / 5.2 LTS, mcp 2.3.0, uvicorn 0.54.0, django-environ 0.14.0, pytest-django 4.14.0, ruff 0.17.6; uv 0.8.11.
+
+1. **uv-проект.** `uv init --bare`, `.python-version` = 3.13, `requires-python = ">=3.13"`, `[tool.uv] package = false` (это приложение, не библиотека). `uv.lock` коммитим, на сервере — `uv sync --frozen`.
+   - Зависимости: `django~=6.1.0` (последняя ветка; обновляться до 6.2 LTS, когда выйдет), `django-environ`, `uvicorn[standard]`. `mcp` добавим в шаге 3 — у него мажорная версия 2.x, API проверим там.
+   - Dev-группа: `pytest`, `pytest-django`, `ruff`.
+2. **Структура (плоская, без `src/`):**
+   ```
+   manage.py
+   config/        settings.py, urls.py, asgi.py, test_settings.py
+   backlog/       apps.py, models.py, admin.py, views.py, urls.py, migrations/, tests/
+   templates/  static/
+   ```
+   Каркас генерируем штатными `startproject`/`startapp` во временной папке и переносим в репозиторий нужные файлы: стандартный boilerplate сохраняется, а `wsgi.py` и `tests.py` в репозиторий не попадают. Вместо `tests.py` — пакет `backlog/tests/`.
+3. **Настройки — один `config/settings.py`, всё из env** через django-environ:
+   - Env-файл читается, только если задан `AGENDA_ENV_FILE` (локально — файл вне репозитория, например в `~/.config/agenda/`); на сервере переменные приходят из systemd `EnvironmentFile`.
+   - `SECRET_KEY` обязателен (нет значения → ошибка при старте), `DEBUG` по умолчанию `False`, `ALLOWED_HOSTS`, `CSRF_TRUSTED_ORIGINS` — списки из env.
+   - `DATABASE_URL`: по умолчанию `sqlite:///<BASE_DIR>/db.sqlite3` только при `DEBUG=True`; иначе обязателен (в продакшне база лежит в каталоге данных, например `/var/lib/agenda/`, а не рядом с кодом).
+   - Security-настройки не завязаны на `DEBUG`: `SECURE_PROXY_SSL_HEADER`, secure cookies, HSTS — отдельные env-переменные, по умолчанию выключены; значения для продакшна выставим в шаге 7.
+   - `TEMPLATES["DIRS"] = [BASE_DIR / "templates"]`, `STATIC_URL`, `STATIC_ROOT` (из env, по умолчанию `BASE_DIR / "staticfiles"`), `STATICFILES_DIRS = [BASE_DIR / "static"]`, `DEFAULT_AUTO_FIELD = BigAutoField`, маршрут `admin/`.
+   - `LANGUAGE_CODE` / `TIME_ZONE` из env, по умолчанию `en-us` / `Europe/Berlin`.
+   - `config/test_settings.py`: выставляет тестовые значения env (`SECRET_KEY`, `DEBUG`) и импортирует `settings`, чтобы тесты и проверки не зависели от env-файла.
+4. **`.env.example`** — все переменные с комментариями, без реальных значений. **`.gitignore`**: `.venv/`, `__pycache__/`, `db.sqlite3*`, `staticfiles/`, `.env*` кроме `.env.example`, `.pytest_cache/`, `.ruff_cache/`.
+5. **Инструменты:**
+   - ruff: `line-length = 100`, `target-version = "py313"`, правила `E, F, I, UP, B, DJ`, исключение `migrations/`.
+   - pytest: `DJANGO_SETTINGS_MODULE = "config.test_settings"`, `testpaths = ["backlog"]`.
+   - Smoke-тест: страница логина admin отвечает 200.
+6. **Обновить `CLAUDE.md`** (раздел Commands — фактические команды).
+
+**Проверка (агент):** `DJANGO_SETTINGS_MODULE=config.test_settings uv run manage.py check`, `uv run pytest`, `uv run ruff check`, `uv run ruff format --check`.
+**Проверка (пользователь, вручную):** создать env-файл по `.env.example` и запустить `AGENDA_ENV_FILE=<путь> uv run manage.py runserver`.
+
+**Коммиты:** (1) uv-проект и зависимости; (2) Django-проект, app `backlog`, настройки из env, `.env.example`, `.gitignore`; (3) ruff/pytest-конфиг и smoke-тест; (4) обновление `CLAUDE.md`.
+
 ### 1. Модели, миграции, admin
 - `Project`: name, slug (unique), key_prefix (unique, auto), next_number, description, color, archived, created_at, updated_at.
 - `Item`: project FK, key (unique), number, title, summary, type, status, priority (null, 1–3), waiting_for_me, source, source_ref, position, created_at, updated_at, done_at.
