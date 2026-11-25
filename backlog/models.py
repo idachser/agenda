@@ -197,3 +197,19 @@ class Note(models.Model):
 
     def __str__(self):
         return f"{self.item.key}: {self.text[:50]}"
+
+
+class ApiToken(models.Model):
+    """Bearer token for /mcp. Only a SHA-256 hash is stored; the token is shown once."""
+
+    name = models.CharField(max_length=100, unique=True)
+    token_hash = models.CharField(max_length=64, unique=True, editable=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+    last_used_at = models.DateTimeField(null=True, blank=True, editable=False)
+
+    class Meta:
+        ordering = ["name"]
+        verbose_name = "API token"
+
+    def __str__(self):
+        return self.name

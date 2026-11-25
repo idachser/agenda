@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-from backlog.models import Item, Note, Project
+from backlog.models import ApiToken, Item, Note, Project
 
 
 @admin.register(Project)
@@ -56,3 +56,18 @@ class NoteAdmin(admin.ModelAdmin):
     list_filter = ["author"]
     list_select_related = ["item"]
     search_fields = ["text", "item__key"]
+
+
+@admin.register(ApiToken)
+class ApiTokenAdmin(admin.ModelAdmin):
+    # Tokens are created with `manage.py create_token`, the only place the raw token can be
+    # shown once. Deleting a token here revokes it.
+    list_display = ["name", "created_at", "last_used_at"]
+    fields = ["name", "created_at", "last_used_at"]
+    readonly_fields = fields
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False

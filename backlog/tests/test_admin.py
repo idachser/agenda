@@ -1,6 +1,6 @@
 import pytest
 
-from backlog.models import Item, Project
+from backlog.models import ApiToken, Item, Project
 
 pytestmark = pytest.mark.django_db
 
@@ -40,3 +40,18 @@ def test_key_prefix_readonly_once_items_exist(admin_client):
 
     Item.objects.create(project=project, title="x", type="idea")
     assert b'name="key_prefix"' not in admin_client.get(url).content
+
+
+def test_api_token_admin_hides_hash_and_blocks_add(admin_client):
+    token = ApiToken.objects.create(name="laptop", token_hash="f" * 64)
+
+    assert admin_client.get("/admin/backlog/apitoken/add/").status_code == 403
+    listing = admin_client.get("/admin/backlog/apitoken/")
+    assert "laptop" in listing.content.decode()
+    detail = admin_client.get(f"/admin/backlog/apitoken/{token.pk}/change/")
+    assert detail.status_code == 200
+    assert "f" * 64 not in detail.content.decode()
+
+    response = admin_client.post(f"/admin/backlog/apitoken/{token.pk}/delete/", {"post": "yes"})
+    assert response.status_code == 302
+    assert not ApiToken.objects.exists()
