@@ -9,6 +9,8 @@ from typing import Annotated, Literal
 
 from asgiref.sync import sync_to_async
 from django.db import OperationalError, close_old_connections
+from mcp.server.auth.provider import AccessToken
+from mcp.server.auth.settings import AuthSettings
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
@@ -47,19 +49,30 @@ ADDITIVE = ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldH
 # destructiveHint is left at its default (true): update_item overwrites fields without history.
 OVERWRITING = ToolAnnotations(readOnlyHint=False, idempotentHint=True, openWorldHint=False)
 
-server = MCPServer(name="agenda", instructions=INSTRUCTIONS)
-
 
 def _is_lock_error(exc):
     message = str(exc).lower()
     return "database is locked" in message or "database is busy" in message
 
 
-def _run_sync(fn, *args, **kwargs):
+def _with_connections(fn, *args, **kwargs):
     # These calls are not Django requests, so nothing else closes stale connections here.
     close_old_connections()
     try:
         return fn(*args, **kwargs)
+    finally:
+        close_old_connections()
+
+
+async def _db(fn, *args, **kwargs):
+    # One shared thread: concurrent MCP writes queue here instead of contending for the
+    # SQLite write lock.
+    return await sync_to_async(_with_connections, thread_sensitive=True)(fn, *args, **kwargs)
+
+
+async def _call(fn, *args, **kwargs):
+    try:
+        return await _db(fn, *args, **kwargs)
     except services.ServiceError as exc:
         raise ToolError(str(exc)) from exc
     except OperationalError as exc:
@@ -67,14 +80,27 @@ def _run_sync(fn, *args, **kwargs):
             raise
         logger.warning("MCP call hit a locked database: %s", exc)
         raise ToolError("Database is busy, retry in a moment.") from exc
-    finally:
-        close_old_connections()
 
 
-async def _call(fn, *args, **kwargs):
-    # One shared thread: concurrent MCP writes queue here instead of contending for the
-    # SQLite write lock.
-    return await sync_to_async(_run_sync, thread_sensitive=True)(fn, *args, **kwargs)
+class ApiTokenVerifier:
+    """Accepts the bearer tokens created with `manage.py create_token`."""
+
+    async def verify_token(self, token: str) -> AccessToken | None:
+        # A locked database raises here and becomes a 500: a false 401 would make the client
+        # drop credentials that are still valid.
+        api_token = await _db(services.authenticate_token, token)
+        if api_token is None:
+            return None
+        return AccessToken(token=token, client_id=f"api-token:{api_token.name}", scopes=[])
+
+
+server = MCPServer(
+    name="agenda",
+    instructions=INSTRUCTIONS,
+    token_verifier=ApiTokenVerifier(),
+    # The SDK requires an issuer but only uses it once there is an OAuth server (step 8).
+    auth=AuthSettings(issuer_url="http://localhost", resource_server_url=None),
+)
 
 
 def _compact(item):

@@ -10,7 +10,6 @@ django_application = get_asgi_application()
 from django.conf import settings  # noqa: E402
 from django.core.exceptions import ImproperlyConfigured  # noqa: E402
 from mcp.server.transport_security import TransportSecuritySettings  # noqa: E402
-from starlette.responses import PlainTextResponse  # noqa: E402
 
 from backlog.mcp_server import server  # noqa: E402
 
@@ -58,11 +57,6 @@ def build_application():
         if scope["type"] == "lifespan":
             await mcp_application(scope, receive, send)
         elif scope["type"] == "http" and scope["path"] in (MCP_PATH, f"{MCP_PATH}/"):
-            if not settings.DEBUG:
-                # /mcp has no authentication yet (step 4), so it only runs in development.
-                response = PlainTextResponse("MCP is disabled until auth is set up.", 403)
-                await response(scope, receive, send)
-                return
             # The SDK only routes the path without a slash.
             scope = {**scope, "path": MCP_PATH, "raw_path": MCP_PATH.encode()}
             await mcp_application(scope, receive, send)
