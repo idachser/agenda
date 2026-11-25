@@ -207,6 +207,77 @@
 - Проверка заголовка `Authorization: Bearer …` в ASGI-слое перед MCP; без токена — 401.
 - **Готово, когда:** `claude mcp add --transport http backlog http://localhost:8000/mcp --header "Authorization: Bearer …"` работает, Claude Code создаёт и читает записи.
 
+#### Подплан шага 4
+
+**Контекст.** После шага 3 `/mcp` работает без аутентификации и поэтому закрыт замком: без `DEBUG` отвечает 403. Шаг 4 заменяет замок Bearer-токенами, чтобы Claude Code подключался через `claude mcp add --header "Authorization: Bearer …"`. По CLAUDE.md `/mcp` никогда не бывает без аутентификации, в том числе в `DEBUG`.
+
+**Механизм — встроенный в SDK, а не своя проверка в диспетчере.** `MCPServer(token_verifier=..., auth=AuthSettings(...))` в 2.3.0 сам вешает на `/mcp` `AuthenticationMiddleware` (`BearerAuthBackend`, схема `bearer` без учёта регистра) и `RequireAuthMiddleware`: без токена или с неверным — 401 с `WWW-Authenticate: Bearer error="invalid_token"`, для любого HTTP-метода. На шаге 8 OAuth встанет в тот же verifier (плюс `resource_server_url` для protected-resource metadata). Своя проверка в диспетчере дублировала бы это, и на шаге 8 её пришлось бы переписать.
+
+Сверено по исходникам 2.3.0:
+- `auth` без verifier — ошибка; verifier без `auth` — middleware не ставится, всё получает 401.
+- С `resource_server_url=None` и без `auth_server_provider` SDK не добавляет роутов и не выдаёт предупреждений; `issuer_url` обязателен в `AuthSettings`, но не используется.
+- Lifespan middleware пропускает.
+- Auth стоит до Host/Origin-проверки: чужой Host без токена → 401, с токеном → 421.
+
+1. **Модель `ApiToken`** (`backlog/models.py`, миграция):
+   - `name` (уникальное, до 100 символов: «laptop», «work-pc»); `token_hash` (SHA-256 hex, уникальный, `editable=False`); `created_at`; `last_used_at` (null).
+   - SHA-256 без соли и без HMAC достаточно: токен — 256 бит случайности (`secrets.token_urlsafe(32)`), перебор бессмыслен. Медленный хеш тормозил бы каждый запрос, а HMAC с `SECRET_KEY` инвалидировал бы все токены при ротации ключа. Поиск — по индексу хеша; тайминг-атака на сравнение хешей неприменима.
+   - Формат токена: `agd_` + `token_urlsafe(32)`. По префиксу утёкший токен находят grep и секрет-сканеры.
+2. **Сервисы** (`backlog/services.py`):
+   - `create_api_token(name) -> (ApiToken, raw_token)` через `@_mutation`: `strip`, пустое имя и длина — `InvalidInput` (через `full_clean`), занятое — `InvalidInput`; гонка за имя → `IntegrityError` → `Conflict` (уже делает `_mutation`). Сырой токен возвращается один раз и нигде не хранится.
+   - `authenticate_token(raw) -> ApiToken | None`: пустая строка или не `str` → `None` сразу; иначе хеш и поиск. При успехе `last_used_at` обновляется одним атомарным запросом, не чаще раза в 5 минут: `filter(pk=..., Q(last_used_at__isnull=True) | Q(last_used_at__lt=now - 5 мин)).update(last_used_at=now)`. `OperationalError` при этой записи ловим и логируем: сбой телеметрии не должен давать 401.
+   - Отзыв токена — удаление в admin; отдельный сервис не нужен.
+3. **Verifier** (`backlog/mcp_server.py`):
+   - `ApiTokenVerifier.verify_token(token)` через `sync_to_async(thread_sensitive=True)` → `AccessToken(token=..., client_id=f"api-token:{name}", scopes=[])` или `None`.
+   - Из `_run_sync` выносим общую обёртку с `close_old_connections()` до и после; маппинг `ServiceError → ToolError` остаётся только у тулов.
+   - `OperationalError` при поиске токена (база заблокирована) не глотаем → 500. Честнее ложного 401, после которого клиент выбросил бы рабочие учётные данные.
+   - Сырой токен не логируем и не кладём в `client_id`.
+   - `MCPServer(..., token_verifier=ApiTokenVerifier(), auth=AuthSettings(issuer_url=..., resource_server_url=None))`. В `issuer_url` пока плейсхолдер `http://localhost`: SDK его не использует, настоящий адрес (`AGENDA_PUBLIC_URL`) появится на шаге 8 вместе с OAuth.
+   - `source` по умолчанию остаётся `claude_code`: через Bearer ходит только Claude Code. Различать по способу входа (`get_access_token()`) начнём на шаге 8.
+4. **Диспетчер** (`config/asgi.py`): убрать замок по `DEBUG`. Host/Origin-проверка и маршрут `/mcp` остаются как есть.
+5. **Management-команда** `uv run manage.py create_token <name>`:
+   - печатает токен один раз и пример `claude mcp add --transport http agenda <URL>/mcp --header "Authorization: Bearer <token>"`;
+   - в `help` предупреждение: токен показывается один раз, а переданный в команду попадёт в историю шелла;
+   - ошибка сервиса → `CommandError`.
+6. **Admin:**
+   - список: name, created_at, last_used_at;
+   - `token_hash` не показывается нигде, в том числе на странице просмотра;
+   - добавление и изменение запрещены: сырой токен в admin негде показать один раз, для этого есть команда; переименовать — удалить и создать заново;
+   - удаление, включая массовое, — это отзыв токена.
+7. **Тесты** (ASGI-тесты уже `django_db(transaction=True)`: verifier ходит в БД из другого потока):
+   - `test_tokens.py`:
+     - формат и уникальность токена, в БД только хеш;
+     - `authenticate_token`: верный, неверный, пустой, удалённый;
+     - троттлинг `last_used_at` (патч `timezone.now`), `OperationalError` при обновлении не ломает вход;
+     - пустое, слишком длинное и занятое имя;
+     - команда `create_token`: вывод содержит токен, занятое имя → `CommandError`;
+     - admin: добавить нельзя, хеш не отображается на странице просмотра.
+   - `test_asgi.py`:
+     - без заголовка → 401 и `WWW-Authenticate`; неверный токен, `Bearer ` без токена, `Basic …` → 401; GET без токена → 401;
+     - верный токен → 200 без `DEBUG` (заменяет тест замка); `bearer` в нижнем регистре → 200; удалённый токен → 401;
+     - Host/Origin-тесты — с валидным токеном, плюс чужой Host без токена → 401 (фиксирует порядок проверок);
+     - `/admin/login/` по-прежнему отдаёт Django.
+   - Тесты тулов через in-memory `Client` не меняются: auth работает только на HTTP-уровне.
+
+**Не делаем сейчас:** OAuth, protected-resource metadata и `AGENDA_PUBLIC_URL` (шаг 8); scopes; срок жизни токенов; rate limiting на неверные токены (при 256 битах бессмысленен, при необходимости — в nginx); `source` по способу входа (шаг 8); видимый префикс токена (в admin токен узнают по имени).
+
+**Проверка (агент):** `uv run pytest`, `uv run ruff check`, `uv run ruff format --check`, `makemigrations --check`.
+
+**Проверка (пользователь, вручную; `AGENDA_ENV_FILE` указывает на ваш env-файл):**
+1. `uv run manage.py migrate`, затем `uv run manage.py create_token laptop` — сохранить напечатанный токен.
+2. `uv run uvicorn config.asgi:application` — `AGENDA_DEBUG=True` для `/mcp` больше не нужен.
+3. Inspector без заголовка → 401; с заголовком `Authorization: Bearer <token>` — тулы работают.
+4. Сами, токен секретный: `claude mcp add --transport http agenda http://localhost:8000/mcp --header "Authorization: Bearer <token>"`. В новой сессии Claude Code попросить создать проект и запись и прочитать их.
+
+**Коммиты:**
+1. Подплан в `PLAN.md`.
+2. Модель `ApiToken`, миграция, admin, тесты admin.
+3. Сервисы токенов, команда `create_token`, тесты.
+4. Verifier в MCP, замок убран, тесты ASGI.
+5. CLAUDE.md: команды и раздел про auth.
+
+**Критика (агент на Sonnet вместо Codex, у которого кончился лимит) учтена:** атомарный троттлинг `last_used_at`, который не ломает вход; без `PUBLIC_URL` до шага 8 (плейсхолдер issuer); без поля префикса; общая обёртка соединений вместо копии `_run_sync`; `OperationalError` при поиске токена → 500, а не ложный 401; хеш скрыт и на странице просмотра admin; тесты порядка auth/Host, пустого `Bearer `, `bearer` в нижнем регистре и GET без токена. **Не нужно:** `transactional_db` для ASGI-тестов — уже стоит.
+
 ### 5. Kanban UI
 - Django-auth логин, все страницы под `login_required`.
 - Доска: 5 колонок со счётчиками; карточка — полоса цвета проекта, key, title, иконка типа, источник.
