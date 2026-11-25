@@ -21,13 +21,14 @@ uv project, Python 3.13, Django 6.1. Settings read env vars, all prefixed `AGEND
 - `uv run pytest` — all tests (uses `config.test_settings`, no env file needed); single test: `uv run pytest backlog/tests/test_smoke.py::test_admin_login_page_renders`
 - `uv run ruff check` / `uv run ruff format`
 - `DJANGO_SETTINGS_MODULE=config.test_settings uv run manage.py check` — check without an env file
-- `uv run uvicorn config.asgi:application` — run UI and `/mcp` (`runserver` serves only Django, without `/mcp`); `/mcp` answers 403 unless `AGENDA_DEBUG=True` until step 4 adds auth
+- `uv run uvicorn config.asgi:application` — run UI and `/mcp` (`runserver` serves only Django, without `/mcp`)
+- `uv run manage.py create_token <name>` — create a Bearer token for `/mcp` (printed once; revoke by deleting it in admin)
 
 ## Architecture (decided)
 
 - **Single ASGI process.** `config/asgi.py` routes exactly `/mcp` to the MCP server's `streamable_http_app()` (mcp 2.x: `MCPServer` from `mcp.server.mcpserver`, formerly FastMCP; stateless, JSON responses) and everything else to Django. Django's handler rejects lifespan, so lifespan goes to the MCP app, which starts its session manager — required even when stateless, and only once per app, hence `build_application()`. Django's `ALLOWED_HOSTS` doesn't cover `/mcp`; the SDK's Host/Origin check is built from it. Tools in `backlog/mcp_server.py` call services through `sync_to_async` and build response dicts inside the sync function.
 - **`backlog/services.py` holds all business logic.** MCP tools and UI views are thin wrappers over it — never put logic directly in tools or views.
 - **Item keys** (`BLOG-12`) are allocated atomically from `Project.next_number`; `Project.key_prefix` is auto-derived from the last slug segment (letters only, uppercase, ≤6 chars, digit suffix on collision) and editable only while the project has no items.
-- **Auth:** UI uses Django auth (single user). `/mcp` is never unauthenticated: hashed Bearer tokens (`ApiToken`) for Claude Code; OAuth (Django as authorization server via django-oauth-toolkit, MCP as resource server) for the claude.ai connector — the last step.
+- **Auth:** UI uses Django auth (single user). `/mcp` is never unauthenticated: hashed Bearer tokens (`ApiToken`, SHA-256 of an `agd_` token, checked by `ApiTokenVerifier` through the SDK's own `token_verifier`/`AuthSettings`, which answers 401 before the Host/Origin check) for Claude Code; OAuth (Django as authorization server via django-oauth-toolkit, MCP as resource server) for the claude.ai connector — the last step.
 - **MCP tool design:** descriptions drive when Claude calls a tool, so write them carefully; `add_item` must tell Claude to call `search_items` first; responses stay compact (key, title, status), full detail only via `get_item`.
 - **Deployment:** Debian server, uvicorn under systemd behind existing nginx with HTTPS; nginx must disable buffering for `/mcp`. SQLite in WAL mode.
