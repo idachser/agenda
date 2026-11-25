@@ -6,16 +6,34 @@ problems the caller can fix.
 """
 
 import functools
+import hashlib
+import logging
+import secrets
+from datetime import timedelta
 
 from django.core.exceptions import ValidationError
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, OperationalError, transaction
 from django.db.models import Case, F, IntegerField, Max, Q, Value, When
 from django.utils import timezone
 from django.utils.text import slugify
 
-from backlog.models import Author, Item, ItemType, Note, Priority, Project, Source, Status
+from backlog.models import (
+    ApiToken,
+    Author,
+    Item,
+    ItemType,
+    Note,
+    Priority,
+    Project,
+    Source,
+    Status,
+)
+
+logger = logging.getLogger(__name__)
 
 MAX_LIMIT = 100
+TOKEN_PREFIX = "agd_"
+TOKEN_USAGE_RESOLUTION = timedelta(minutes=5)
 
 
 class ServiceError(Exception):
@@ -110,9 +128,9 @@ def _limit(value):
     return value
 
 
-def _validate(obj, exclude=None):
+def _validate(obj, exclude=None, validate_unique=True):
     try:
-        obj.full_clean(exclude=exclude)
+        obj.full_clean(exclude=exclude, validate_unique=validate_unique)
     except ValidationError as exc:
         if hasattr(exc, "error_dict"):
             message = "; ".join(
@@ -368,3 +386,46 @@ def add_note(key, text, author=Author.ME):
     note.save()
     Item.objects.filter(pk=item.pk).update(updated_at=timezone.now())
     return note
+
+
+# --- API tokens ---
+
+
+def _hash_token(raw):
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+@_mutation
+def create_api_token(name):
+    """Create a token and return it with the raw value, which is not stored anywhere."""
+    name = _text(name, "name", required=True)
+    if ApiToken.objects.filter(name=name).exists():
+        raise InvalidInput(f"A token named {name!r} already exists.")
+    # 256 random bits: a plain SHA-256 is enough, a slow password hash would only add
+    # latency to every MCP request.
+    raw = TOKEN_PREFIX + secrets.token_urlsafe(32)
+    token = ApiToken(name=name, token_hash=_hash_token(raw))
+    # The name was checked above; a random hash does not collide.
+    _validate(token, validate_unique=False)
+    token.save()
+    return token, raw
+
+
+def authenticate_token(raw):
+    """Return the ApiToken for a raw bearer token, or None."""
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    # The SDK cuts exactly "Bearer " off the header, so extra spaces reach us.
+    raw = raw.strip()
+    token = ApiToken.objects.filter(token_hash=_hash_token(raw)).first()
+    if token is None:
+        return None
+    now = timezone.now()
+    try:
+        ApiToken.objects.filter(pk=token.pk).filter(
+            Q(last_used_at__isnull=True) | Q(last_used_at__lt=now - TOKEN_USAGE_RESOLUTION)
+        ).update(last_used_at=now)
+    except OperationalError:
+        # A busy database must not turn a valid token into a 401.
+        logger.warning("Could not record use of API token %r", token.name, exc_info=True)
+    return token
