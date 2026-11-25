@@ -21,11 +21,11 @@ uv project, Python 3.13, Django 6.1. Settings read env vars, all prefixed `AGEND
 - `uv run pytest` — all tests (uses `config.test_settings`, no env file needed); single test: `uv run pytest backlog/tests/test_smoke.py::test_admin_login_page_renders`
 - `uv run ruff check` / `uv run ruff format`
 - `DJANGO_SETTINGS_MODULE=config.test_settings uv run manage.py check` — check without an env file
-- `uv run manage.py runserver` / `uv run uvicorn config.asgi:application` — run (from step 3 the ASGI entry also serves `/mcp`)
+- `uv run uvicorn config.asgi:application` — run UI and `/mcp` (`runserver` serves only Django, without `/mcp`); `/mcp` answers 403 unless `AGENDA_DEBUG=True` until step 4 adds auth
 
 ## Architecture (decided)
 
-- **Single ASGI process.** A thin ASGI dispatcher routes `/mcp` to FastMCP's `streamable_http_app()` and everything else to Django's ASGI app. Django's ASGI handler does not handle lifespan, so the dispatcher must run the FastMCP session manager (or FastMCP runs with `stateless_http=True`). ORM calls from async MCP tools go through `sync_to_async`.
+- **Single ASGI process.** `config/asgi.py` routes exactly `/mcp` to the MCP server's `streamable_http_app()` (mcp 2.x: `MCPServer` from `mcp.server.mcpserver`, formerly FastMCP; stateless, JSON responses) and everything else to Django. Django's handler rejects lifespan, so lifespan goes to the MCP app, which starts its session manager — required even when stateless, and only once per app, hence `build_application()`. Django's `ALLOWED_HOSTS` doesn't cover `/mcp`; the SDK's Host/Origin check is built from it. Tools in `backlog/mcp_server.py` call services through `sync_to_async` and build response dicts inside the sync function.
 - **`backlog/services.py` holds all business logic.** MCP tools and UI views are thin wrappers over it — never put logic directly in tools or views.
 - **Item keys** (`BLOG-12`) are allocated atomically from `Project.next_number`; `Project.key_prefix` is auto-derived from the last slug segment (letters only, uppercase, ≤6 chars, digit suffix on collision) and editable only while the project has no items.
 - **Auth:** UI uses Django auth (single user). `/mcp` is never unauthenticated: hashed Bearer tokens (`ApiToken`) for Claude Code; OAuth (Django as authorization server via django-oauth-toolkit, MCP as resource server) for the claude.ai connector — the last step.
