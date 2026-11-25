@@ -66,6 +66,49 @@
 - Admin для всех трёх.
 - **Готово, когда:** миграции применяются, в admin можно создать проект и запись с ключом `XXX-1`.
 
+#### Подплан шага 1
+
+**Где живут инварианты.** Граница записи — сервисы (шаг 2); admin — только для отладки. В модели остаётся то, что нужно и для admin/shell и что дёшево: вывод `key_prefix`, выдача `number`/`key`, `done_at` в `save()`. `save()` не вызывает `clean()`, а `QuerySet.update()`/`bulk_*` обходят и `save()`, поэтому то, что можно, страхуем констрейнтами БД, а `clean()`/readonly в admin — лишь удобство UI, а не гарантия. Логика вывода префикса — чистая функция в `backlog/keys.py`, чтобы её тестировать без БД.
+
+1. **Choices** (`TextChoices` в `models.py`): `ItemType` (idea, feature, bug, task), `Status` (backlog, ready, running, review, done), `Source` (chat, claude_code, ui), `Author` (me, claude). `Priority` — `IntegerChoices`: 1 = high, 2 = medium, 3 = low.
+2. **`Project`:**
+   - `name` (CharField 100), `slug` (SlugField 50, unique), `key_prefix` (CharField 8, unique, `blank=True` в форме — пустое значение заполняется в `save()`; валидатор `^[A-Z]+[0-9]*$`), `next_number` (PositiveIntegerField, default 1, не редактируется), `description` (TextField, blank), `color` (CharField 7, валидатор `^#[0-9a-fA-F]{6}$`, default `#6b7280`), `archived` (bool, default False, db_index), `created_at` / `updated_at`.
+   - `Meta.ordering = ["name"]`, `__str__` → name.
+   - `save()`: если `key_prefix` пуст — `derive_key_prefix(slug, taken)`.
+   - `clean()`: запрет смены `key_prefix`, если у проекта уже есть записи (сравнение с значением в БД). Гонку «проверили — параллельно создали запись» не закрываем: пользователь один.
+   - Констрейнты: `next_number >= 1`.
+3. **`keys.derive_key_prefix(slug, is_taken)`:** последний сегмент slug → только буквы → upper → `[:6]`. Если букв нет — буквы из всего slug, если и там нет — `P`. При коллизии — суффикс `2`, `3`, … (`BLOG`, `BLOG2`); основа обрезается так, чтобы `основа + суффикс` влезали в 8 символов. Гонка двух одновременных `create_project` с одинаковым префиксом ловится unique-констрейнтом → `IntegrityError`; для однопользовательской системы ретрай не делаем.
+4. **`Item`:**
+   - `project` (FK, `on_delete=PROTECT`, `related_name="items"` — удаление проекта с записями запрещено, для этого есть `archived`), `number` (PositiveIntegerField, editable=False, ≥ 1), `key` (CharField 20, unique, editable=False), `title` (CharField 200), `summary` (TextField, blank), `type`, `status` (default backlog), `priority` (PositiveSmallIntegerField, null, choices), `waiting_for_me` (bool, default False), `source` (default ui), `source_ref` (CharField 500, blank), `position` (PositiveIntegerField, default 0; порядок внутри **колонки статуса по всем проектам** — основная доска «Все проекты»; на доске с фильтром по проекту шаг 2/5 вычисляет позицию относительно соседних карточек; плотность/нумерацию и вставку новой записи определяет `move_item`/`add_item` в шаге 2), `created_at`, `updated_at`, `done_at` (null, editable=False).
+   - `Meta`: `UniqueConstraint(project, number)`; `CheckConstraint`: `number >= 1`, priority ∈ {1,2,3} или NULL, `type`/`status`/`source` ∈ choices, `done_at IS NOT NULL` ⇔ `status = done`; индекс `(status, position)` (колонка доски) и `(project, status)` (фильтр); `ordering = ["status", "position", "id"]`.
+   - `save()` для новой записи (`_state.adding`) в `transaction.atomic()`: сначала `Project.objects.filter(pk=…).update(next_number=F("next_number") + 1)`, потом чтение нового значения → `number = next_number - 1`, `key = f"{prefix}-{number}"`. Именно update-then-read (а не `select_for_update` + read): на SQLite `select_for_update` — no-op, а UPDATE первым сразу берёт write-lock, так что выдача атомарна и на SQLite, и на Postgres. Номера не переиспользуются после удаления записи.
+   - `save()` всегда: `status == done` и (`done_at is None` или запись новая) → `now()` (время системное, переданное при создании игнорируется); `status != done` → `done_at = None`. Если передан `update_fields` со `status`, в него добавляется `done_at`. Обход через `update()` ловит check-констрейнт.
+   - Смена `project` у существующей записи запрещена (`clean()`), иначе ключ разойдётся с проектом.
+   - `__str__` → `"{key} {title}"`.
+5. **`Note`:** `item` (FK, CASCADE, `related_name="notes"`), `text` (TextField), `author` (default me, check ∈ choices), `created_at`; `ordering = ["created_at", "id"]`.
+6. **SQLite: `transaction_mode="IMMEDIATE"` и `timeout=20`** в `OPTIONS`, если движок sqlite (в `settings.py`). Admin-POST открывает транзакцию и сначала читает; в режиме DEFERRED параллельная запись из MCP даёт `database is locked` сразу, а с IMMEDIATE транзакция ждёт write-lock до таймаута. Ретраи не делаем. WAL — шаг 7.
+7. **Admin:**
+   - `ProjectAdmin`: list_display name, slug, key_prefix, archived; `prepopulated_fields = {"slug": ("name",)}`; `next_number` readonly; `key_prefix` readonly, если у проекта есть записи (`get_readonly_fields`).
+   - `ItemAdmin`: list_display key, title, project, type, status, priority, waiting_for_me, source, updated_at; list_filter project, status, type, source, waiting_for_me; search по key/title/summary; readonly key, number, done_at, created_at, updated_at; `project` readonly при редактировании; `NoteInline` (TabularInline).
+   - `NoteAdmin`: list_display item, author, created_at.
+8. **Миграция** `0001_initial` через `makemigrations`.
+9. **Тесты** (`backlog/tests/test_models.py`, `test_keys.py`):
+   - `derive_key_prefix`: `django-blog` → `BLOG`, `agenda` → `AGENDA`, длинный сегмент обрезается до 6, сегмент из цифр (`project-2024`) → берёт буквы из slug, коллизии → `BLOG2`, `BLOG3`.
+   - Ключи: первые записи проекта `BLOG-1`, `BLOG-2`; у двух проектов независимые номера; после удаления записи номер не переиспользуется.
+   - `done_at`: ставится при `done`, не перезаписывается при повторном сохранении, сбрасывается при уходе из `done`, пишется при `save(update_fields=["status"])`; `update(status="done")` без `done_at` → `IntegrityError`.
+   - Префикс: при 100+ коллизиях длина ≤ 8.
+   - `clean()`: смена `key_prefix` при наличии записей и смена `project` у записи — `ValidationError`.
+   - Admin: через `admin_client` создать проект и запись POST-ом → у записи ключ `XXX-1`.
+
+**Не делаем сейчас:** WAL — шаг 7; FTS — шаг 2 по необходимости; поведение архивных проектов (скрывать в `list_projects`, запрет `add_item`) — политика сервисов, шаг 2; `AgentSession` — Phase 2.
+
+**Проверка (агент):** `makemigrations --check`, `migrate` на тестовой БД, `uv run pytest`, `uv run ruff check`, `uv run ruff format --check`.
+**Проверка (пользователь, вручную):** `migrate`, `createsuperuser`, в admin создать проект и запись — ключ `XXX-1`.
+
+**Коммиты:** (1) SQLite IMMEDIATE/timeout; (2) модели + миграция; (3) admin; (4) тесты.
+
+**Критика Codex учтена:** модель не изображает единую границу записи (граница — сервисы), добавлены check-констрейнты, `done_at` при `update_fields` и при создании, IMMEDIATE для SQLite сейчас, а не в шаге 7, длина префикса при коллизиях, область `position`. **Не согласен:** блокировка ради неизменяемости `key_prefix` и ретраи при `database is locked` — для одного пользователя это лишнее.
+
 ### 2. Сервисный слой + тесты
 - `create_project`, `list_projects`, `add_item`, `list_items`, `search_items` (icontains по title/summary; FTS5 — позже при необходимости), `get_item`, `update_item`, `add_note`, `move_item(key, status, position)`.
 - Позиции: пересчёт внутри колонки при перемещении.
