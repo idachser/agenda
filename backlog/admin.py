@@ -1,0 +1,58 @@
+from django.contrib import admin
+
+from backlog.models import Item, Note, Project
+
+
+@admin.register(Project)
+class ProjectAdmin(admin.ModelAdmin):
+    list_display = ["name", "slug", "key_prefix", "archived", "updated_at"]
+    list_filter = ["archived"]
+    search_fields = ["name", "slug", "key_prefix"]
+    prepopulated_fields = {"slug": ("name",)}
+    readonly_fields = ["next_number", "created_at", "updated_at"]
+
+    def get_readonly_fields(self, request, obj=None):
+        fields = list(super().get_readonly_fields(request, obj))
+        if obj is not None and obj.items.exists():
+            fields.append("key_prefix")
+        return fields
+
+
+class NoteInline(admin.TabularInline):
+    model = Note
+    extra = 0
+    readonly_fields = ["created_at"]
+
+
+@admin.register(Item)
+class ItemAdmin(admin.ModelAdmin):
+    list_display = [
+        "key",
+        "title",
+        "project",
+        "type",
+        "status",
+        "priority",
+        "waiting_for_me",
+        "source",
+        "updated_at",
+    ]
+    list_filter = ["project", "status", "type", "source", "waiting_for_me"]
+    search_fields = ["key", "title", "summary"]
+    list_select_related = ["project"]
+    readonly_fields = ["key", "number", "done_at", "created_at", "updated_at"]
+    inlines = [NoteInline]
+
+    def get_readonly_fields(self, request, obj=None):
+        fields = list(super().get_readonly_fields(request, obj))
+        if obj is not None:
+            fields.append("project")
+        return fields
+
+
+@admin.register(Note)
+class NoteAdmin(admin.ModelAdmin):
+    list_display = ["item", "author", "created_at"]
+    list_filter = ["author"]
+    list_select_related = ["item"]
+    search_fields = ["text", "item__key"]
