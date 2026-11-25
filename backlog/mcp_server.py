@@ -1,0 +1,345 @@
+"""MCP server: thin async tools over backlog.services.
+
+Each tool hands a synchronous function to sync_to_async, and that function both calls the
+services and turns the models into plain dicts, so no lazy query runs in async code.
+"""
+
+import logging
+from typing import Annotated, Literal
+
+from asgiref.sync import sync_to_async
+from django.db import OperationalError, close_old_connections
+from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+from mcp.types import ToolAnnotations
+from pydantic import Field
+
+from backlog import services
+from backlog.models import Source, Status
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_LIST_LIMIT = 50
+
+INSTRUCTIONS = """\
+Personal backlog of projects and their items (ideas, features, bugs, tasks), shown to the \
+user as a Kanban board with the columns backlog, ready, running, review, done.
+- Projects are addressed by slug; call list_projects to see them.
+- Before add_item, always call search_items to avoid duplicates. If a matching item \
+exists, extend it with add_note or update_item instead of adding a new one.
+- Item keys look like BLOG-12. Responses are compact; call get_item for the summary and \
+notes of one item."""
+
+ItemTypeArg = Literal["idea", "feature", "bug", "task"]
+StatusArg = Literal["backlog", "ready", "running", "review", "done"]
+
+ProjectSlug = Annotated[str, Field(description="Project slug from list_projects.")]
+OptionalProject = Annotated[
+    str | None, Field(description="Project slug from list_projects; omit for all projects.")
+]
+Key = Annotated[str, Field(description="Item key, e.g. BLOG-12.")]
+Limit = Annotated[
+    int, Field(ge=1, le=services.MAX_LIMIT, description="Maximum number of items, 1-100.")
+]
+
+READ_ONLY = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
+ADDITIVE = ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False)
+# destructiveHint is left at its default (true): update_item overwrites fields without history.
+OVERWRITING = ToolAnnotations(readOnlyHint=False, idempotentHint=True, openWorldHint=False)
+
+server = MCPServer(name="agenda", instructions=INSTRUCTIONS)
+
+
+def _is_lock_error(exc):
+    message = str(exc).lower()
+    return "database is locked" in message or "database is busy" in message
+
+
+def _run_sync(fn, *args, **kwargs):
+    # These calls are not Django requests, so nothing else closes stale connections here.
+    close_old_connections()
+    try:
+        return fn(*args, **kwargs)
+    except services.ServiceError as exc:
+        raise ToolError(str(exc)) from exc
+    except OperationalError as exc:
+        if not _is_lock_error(exc):
+            raise
+        logger.warning("MCP call hit a locked database: %s", exc)
+        raise ToolError("Database is busy, retry in a moment.") from exc
+    finally:
+        close_old_connections()
+
+
+async def _call(fn, *args, **kwargs):
+    # One shared thread: concurrent MCP writes queue here instead of contending for the
+    # SQLite write lock.
+    return await sync_to_async(_run_sync, thread_sensitive=True)(fn, *args, **kwargs)
+
+
+def _compact(item):
+    return {
+        "key": item.key,
+        "title": item.title,
+        "status": item.status,
+        "project": item.project.slug,
+    }
+
+
+def _iso(value):
+    return value.isoformat() if value is not None else None
+
+
+# --- projects ---
+
+
+def _list_projects():
+    return {
+        "projects": [
+            {
+                "slug": project.slug,
+                "name": project.name,
+                "description": project.description,
+                "key_prefix": project.key_prefix,
+            }
+            for project in services.list_projects()
+        ]
+    }
+
+
+@server.tool(annotations=READ_ONLY)
+async def list_projects() -> dict:
+    """List the active projects with their slug, name, description and item key prefix.
+
+    Call this to find the slug for add_item, list_items or search_items when the user names
+    a project, or to check whether a project already exists.
+    """
+    return await _call(_list_projects)
+
+
+def _create_project(name, description, slug):
+    project = services.create_project(name, description=description, slug=slug)
+    return {"slug": project.slug, "name": project.name, "key_prefix": project.key_prefix}
+
+
+@server.tool(annotations=ADDITIVE)
+async def create_project(
+    name: Annotated[str, Field(description="Human-readable project name.")],
+    description: Annotated[str, Field(description="What the project is about.")] = "",
+    slug: Annotated[
+        str | None, Field(description="Lowercase slug; derived from the name when omitted.")
+    ] = None,
+) -> dict:
+    """Create a new project.
+
+    Only when the user explicitly asks for a new project. Call list_projects first: the
+    project may already exist under a slightly different name. Returns slug, name and the
+    key prefix its items will get.
+    """
+    return await _call(_create_project, name, description, slug)
+
+
+# --- items ---
+
+
+def _add_item(project, title, summary, type, priority, source, source_ref):
+    item = services.add_item(
+        project,
+        title,
+        summary,
+        type,
+        priority=priority,
+        source=source or Source.CLAUDE_CODE,
+        source_ref=source_ref,
+    )
+    return _compact(item)
+
+
+@server.tool(annotations=ADDITIVE)
+async def add_item(
+    project: ProjectSlug,
+    title: Annotated[str, Field(description="Short, specific title (max 200 characters).")],
+    summary: Annotated[
+        str,
+        Field(
+            description=(
+                "Context that keeps the item understandable in two weeks without this "
+                "conversation: why it matters, what was discussed, decisions and open "
+                "questions."
+            )
+        ),
+    ],
+    type: Annotated[ItemTypeArg, Field(description="Kind of item.")],
+    priority: Annotated[
+        Literal[1, 2, 3] | None, Field(description="1 high, 2 medium, 3 low; omit if unclear.")
+    ] = None,
+    source: Annotated[
+        Literal["chat", "claude_code"] | None,
+        Field(
+            description=(
+                "Where this comes from: pass chat when talking in claude.ai or the Claude "
+                "app, claude_code in Claude Code."
+            )
+        ),
+    ] = None,
+    source_ref: Annotated[
+        str, Field(description="Optional reference: repository, branch, session link.")
+    ] = "",
+) -> dict:
+    """Save a new item (idea, feature, bug or task) to a project's backlog.
+
+    Use when the user asks to save something to the backlog. ALWAYS call search_items with
+    the key words first: if a similar item exists, add a note or update it instead of
+    creating a duplicate. The item starts in the backlog column. Returns key, title,
+    status and project.
+    """
+    return await _call(_add_item, project, title, summary, type, priority, source, source_ref)
+
+
+def _list_items(project, status, type, waiting_for_me, limit):
+    items = services.list_items(
+        project=project, status=status, type=type, waiting_for_me=waiting_for_me
+    )
+    if status is None:
+        items = items.exclude(status=Status.DONE)
+    elif status == Status.DONE:
+        items = items.order_by("-done_at", "-id")
+    rows = list(items[: limit + 1])
+    return {"items": [_compact(item) for item in rows[:limit]], "truncated": len(rows) > limit}
+
+
+@server.tool(annotations=READ_ONLY)
+async def list_items(
+    project: OptionalProject = None,
+    status: Annotated[
+        StatusArg | None,
+        Field(description="Only this column. Omitted: every column except done."),
+    ] = None,
+    type: Annotated[ItemTypeArg | None, Field(description="Only this kind of item.")] = None,
+    waiting_for_me: Annotated[
+        bool | None, Field(description="true: only items waiting for the user.")
+    ] = None,
+    limit: Limit = DEFAULT_LIST_LIMIT,
+) -> dict:
+    """List items in board order, e.g. "what is in the backlog for project X?".
+
+    Done items are left out unless status is "done"; then the most recently finished come
+    first. Returns compact items (key, title, status, project) and truncated=true when more
+    items match than the limit.
+    """
+    return await _call(_list_items, project, status, type, waiting_for_me, limit)
+
+
+def _search_items(query, project, limit):
+    return {"items": [_compact(item) for item in services.search_items(query, project, limit)]}
+
+
+@server.tool(annotations=READ_ONLY)
+async def search_items(
+    query: Annotated[
+        str, Field(description="Words that must all appear in the title, summary or key.")
+    ],
+    project: OptionalProject = None,
+    limit: Limit = 20,
+) -> dict:
+    """Search items by words in title, summary or key, across all statuses including done.
+
+    Call before add_item to find duplicates, and to find an item the user refers to. Try a
+    few short key words rather than a whole sentence; case is ignored for ASCII letters
+    only, so try both spellings of words with umlauts. Returns compact items, most recently
+    updated first.
+    """
+    return await _call(_search_items, query, project, limit)
+
+
+def _get_item(key):
+    item = services.get_item(key)
+    return {
+        "key": item.key,
+        "project": item.project.slug,
+        "title": item.title,
+        "summary": item.summary,
+        "type": item.type,
+        "status": item.status,
+        "priority": item.priority,
+        "waiting_for_me": item.waiting_for_me,
+        "source": item.source,
+        "source_ref": item.source_ref,
+        "created_at": _iso(item.created_at),
+        "updated_at": _iso(item.updated_at),
+        "done_at": _iso(item.done_at),
+        "notes": [
+            {"author": note.author, "text": note.text, "created_at": _iso(note.created_at)}
+            for note in item.notes.all()
+        ],
+    }
+
+
+@server.tool(annotations=READ_ONLY)
+async def get_item(key: Key) -> dict:
+    """Get one item with all fields: summary, priority, source, dates and its notes.
+
+    Call before working on an item or changing it, to know the full context.
+    """
+    return await _call(_get_item, key)
+
+
+def _update_item(key, changes):
+    return _compact(services.update_item(key, **changes))
+
+
+@server.tool(annotations=OVERWRITING)
+async def update_item(
+    key: Key,
+    status: Annotated[StatusArg | None, Field(description="Move to this column.")] = None,
+    title: Annotated[str | None, Field(description="New title.")] = None,
+    summary: Annotated[
+        str | None, Field(description="New summary; replaces the old one completely.")
+    ] = None,
+    priority: Annotated[
+        Literal[0, 1, 2, 3] | None,
+        Field(description="1 high, 2 medium, 3 low, 0 removes the priority."),
+    ] = None,
+    waiting_for_me: Annotated[
+        bool | None, Field(description="true when the item needs the user's input or decision.")
+    ] = None,
+) -> dict:
+    """Change an item. Omitted fields stay unchanged.
+
+    Move the status when work really starts (running), is ready for the user to check
+    (review) or is finished (done). The summary is replaced as a whole: to record progress
+    or a decision, prefer add_note. Returns the compact item.
+    """
+    changes = {
+        name: value
+        for name, value in {
+            "status": status,
+            "title": title,
+            "summary": summary,
+            "waiting_for_me": waiting_for_me,
+        }.items()
+        if value is not None
+    }
+    if priority is not None:
+        changes["priority"] = None if priority == 0 else priority
+    return await _call(_update_item, key, changes)
+
+
+# --- notes ---
+
+
+def _add_note(key, text):
+    note = services.add_note(key, text, author="claude")
+    return _compact(note.item)
+
+
+@server.tool(annotations=ADDITIVE)
+async def add_note(
+    key: Key,
+    text: Annotated[str, Field(description="The note: progress, a decision, a finding.")],
+) -> dict:
+    """Append a note to an item, e.g. progress made, a decision taken or a finding.
+
+    Prefer this over rewriting the summary. Returns the compact item.
+    """
+    return await _call(_add_note, key, text)
