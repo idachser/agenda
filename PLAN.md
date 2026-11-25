@@ -167,6 +167,41 @@
 - ASGI-диспетчер + lifespan.
 - **Готово, когда:** MCP Inspector видит тулы и успешно их вызывает локально.
 
+#### Подплан шага 3
+
+**Контекст.** Сервисы (шаг 2) синхронные, бросают `ServiceError`. В `mcp` 2.3.0 FastMCP переименован в `MCPServer` (`from mcp.server.mcpserver import MCPServer`); `streamable_http_app(...)` возвращает Starlette-приложение, чей lifespan запускает `session_manager.run()` — он обязателен и в stateless-режиме и запускается только один раз на экземпляр. Синхронные тулы SDK гонит в anyio-поток; `ToolError` уходит модели текстом (`is_error=True`), любое другое исключение — «Error executing tool X» без деталей. Сверено по исходникам 2.3.0.
+
+1. **Зависимость:** `mcp~=2.3.0` в `dependencies` (план опирается на внутренности 2.3); `uv lock`. Плагин anyio для pytest идёт вместе с anyio, отдельный pytest-asyncio не нужен.
+2. **Модуль `backlog/mcp_server.py`** (не `mcp.py` — затенит пакет): `server = MCPServer(name="agenda", instructions=...)`. `instructions` коротко: это личный бэклог; проект — по slug из `list_projects`; перед `add_item` — `search_items`; ответы компактные, детали — `get_item`.
+3. **Мост в ORM:** тулы `async`, тело — синхронная функция через `sync_to_async(..., thread_sensitive=True)`: вся работа с БД в одном потоке (SQLite — один писатель), модели превращаются в dict внутри sync-кода (никаких ленивых запросов в async). Обёртка `_call(fn, *args)` делает `close_old_connections()` до и после (как `request_started/finished` у Django) и маппит ошибки: `ServiceError` → `ToolError(str(exc))`; `OperationalError` только с «database is locked/busy» → `ToolError("Database is busy, retry in a moment.")` + лог — это и есть «общий обработчик» из шага 2; прочие `OperationalError` (нет миграций и т. п.) и всё остальное — пусть SDK скроет как crash. Один поток сериализует только MCP-вызовы, не admin, — блокировки SQLite по-прежнему возможны, их держат IMMEDIATE + timeout.
+4. **Тулы (8 из спеки), типы — `Literal`, чтобы enum попал в JSON Schema и валидировался pydantic до сервиса. У каждого тула своё описание (когда вызывать, что вернёт) и описания параметров (`Annotated[..., Field(description=...)]`); `instructions` сервера их не заменяют:**
+   - `list_projects()` → `[{slug, name, description, key_prefix}]`; read-only.
+   - `create_project(name, description="", slug=None)` → `{slug, name, key_prefix}`. Описание: только по явной просьбе пользователя, сначала проверить `list_projects`.
+   - `add_item(project, title, summary, type, priority=None, source=None, source_ref="")`: `source: Literal["chat","claude_code"] | None`; `None` → пока `claude_code`, в шагах 4/8 — по способу аутентификации (Bearer → `claude_code`, OAuth → `chat`). Описание: сначала `search_items` по ключевым словам; при похожей записи — `add_note`/`update_item` вместо дубля; `summary` — почему, что обсуждали, решения, чтобы было понятно через две недели; `source_ref` — репо/ветка/ссылка на сессию.
+   - `list_items(project=None, status=None, type=None, waiting_for_me=None, limit=50)`: без `status` done исключается (иначе бэклог тонет в закрытом); `status="done"` — только done, явный `order_by("-done_at", "-id")` (у сервиса порядок колонки). Выбираем `limit + 1` строк внутри sync-кода → `{items: [...], truncated: bool}`. read-only.
+   - `search_items(query, project=None, limit=20)` — все статусы; read-only.
+   - `get_item(key)` → все поля + `notes: [{author, text, created_at}]`, даты ISO 8601; read-only.
+   - `update_item(key, status=None, title=None, summary=None, priority=None, waiting_for_me=None)`: `None` = не менять; сброс приоритета — `priority=0`: тип `Literal[0, 1, 2, 3] | None`, адаптер переводит `0 → None` перед `services.update_item()`, `None` → `UNSET` (pydantic не отличает «не передано» от `null`). Описание: статус двигать, когда работа реально началась/закончилась; `summary` заменяется целиком — для прогресса лучше `add_note`.
+   - `add_note(key, text)`: автор всегда `claude`.
+   - Компактная запись везде: `{key, title, status, project}` (project = slug). Аннотации: `readOnlyHint` для чтения; `destructiveHint=False` для добавляющих `create_project`/`add_item`/`add_note`; у `update_item` не ставим (по спеке MCP по умолчанию destructive — он перезаписывает поля без истории).
+   - `include_archived` в MCP не выставляем: архив — дело UI; явный `project` и так видит свои записи (политика шага 2).
+5. **ASGI (`config/asgi.py`):** `get_asgi_application()` первым (setup Django), потом импорт `mcp_server`. Фабрика `build_application()` (новый `streamable_http_app` на каждый вызов — нужно тестам, т.к. `run()` одноразовый) возвращает диспетчер: `lifespan` → MCP-приложение; `http` с путём ровно `/mcp` → MCP (у SDK нет подпутей); остальное → Django. `application = build_application()`.
+   - Режим: `stateless_http=True, json_response=True` — без серверных уведомлений сессии не нужны; переживает рестарт сервера без «unknown session» у клиентов; ответ обычным JSON проще для nginx.
+   - **Host/Origin:** Django для `/mcp` не вызывается, значит его `ALLOWED_HOSTS` не проверяется. Передаём `TransportSecuritySettings` (защита включена явно): `allowed_hosts` = каждый хост из `ALLOWED_HOSTS` как `host` и `host:*`; `allowed_origins` = `http(s)://host` и `:*` для них + `CSRF_TRUSTED_ORIGINS`. SDK понимает только точные хосты, поэтому wildcard-записи Django (`*`, `.example.com`) → `ImproperlyConfigured` при старте, а не молчаливое отключение. Без Origin запрос пропускается (так делает SDK) — серверные клиенты его не шлют; `allowed_origins` — проверка, не CORS.
+   - **Временный замок до шага 4:** без `DEBUG` диспетчер отвечает на `/mcp` 403 — неаутентифицированный пишущий эндпоинт физически не поднимется в проде. Шаг 4 заменяет замок проверкой Bearer.
+6. **Тесты:**
+   - `backlog/tests/test_mcp_tools.py` — через in-memory `mcp.Client(server)`, `@pytest.mark.anyio` + `django_db(transaction=True)` (`sync_to_async` работает в своём потоке и не видит транзакцию теста): список 8 тулов и read-only аннотации, `add_item` упоминает `search_items`; сквозной сценарий create_project → add_item → search → get_item → update_item (статус, `priority=0`) → add_note (`author=claude`); `list_items` без done по умолчанию, `status=done`, `truncated`; ошибки — неизвестный проект (текст со списком slug), неверный enum (ошибка схемы), `OperationalError` (мок) → понятный текст.
+   - `backlog/tests/test_asgi.py` — Starlette `TestClient(build_application())` в `with` (запускает lifespan): `/admin/login/` отдаёт Django, POST `initialize` на `/mcp` → 200 JSON; Host с портом и без проходит, чужой Host → 421, чужой Origin → 403; без `DEBUG` → 403; wildcard в `ALLOWED_HOSTS` → `ImproperlyConfigured`.
+
+**Не делаем сейчас:** аутентификацию (шаг 4 — до него `/mcp` только локально, не деплоить), `move_item` и архивирование в MCP (это UI), ресурсы/промпты MCP, FTS5.
+
+**Проверка (агент):** `uv run pytest`, `uv run ruff check`, `uv run ruff format --check`.
+**Проверка (пользователь, вручную):** `uv run uvicorn config.asgi:application`, затем `npx @modelcontextprotocol/inspector` → Streamable HTTP, `http://localhost:8000/mcp` → видны 8 тулов, `create_project`/`add_item`/`get_item` работают; `/admin/` по-прежнему открывается.
+
+**Коммиты:** (1) зависимость `mcp`; (2) MCP-сервер с тулами + тесты тулов; (3) ASGI-диспетчер + тесты; (4) CLAUDE.md: FastMCP → MCPServer.
+
+**Критика Codex учтена:** замок `/mcp` без `DEBUG` до шага 4, wildcard-хосты → ошибка вместо молчаливого переноса, явный `enable_dns_rebinding_protection`, пин `~=2.3.0`, маппинг только lock/busy `OperationalError`, явный порядок done и `limit + 1`, описания у всех 8 тулов, `destructiveHint` не ставится на `update_item`, ровно `/mcp`, адаптер `priority=0`. **Не согласен:** отдельные `AGENDA_MCP_ALLOWED_HOSTS` — дублирование; хосты те же, что у Django, достаточно запретить wildcard. **Отложено:** лимит заметок в `get_item` — пока истории короткие.
+
 ### 4. Bearer-токен для MCP
 - Модель `ApiToken` (хеш, имя, created_at, last_used_at), management-команда `create_token`.
 - Проверка заголовка `Authorization: Bearer …` в ASGI-слое перед MCP; без токена — 401.
