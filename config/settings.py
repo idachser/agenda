@@ -71,6 +71,16 @@ if DEBUG and not env.str("DATABASE_URL", default=""):
 else:
     DATABASES = {"default": env.db("DATABASE_URL")}
 
+# Admin and MCP write concurrently. A DEFERRED transaction that has already read fails
+# with "database is locked" as soon as another writer holds the lock; IMMEDIATE takes
+# the write lock up front, so it waits up to `timeout` seconds instead.
+if DATABASES["default"]["ENGINE"] == "django.db.backends.sqlite3":
+    DATABASES["default"]["OPTIONS"] = {
+        "transaction_mode": "IMMEDIATE",
+        "timeout": 20,
+        **DATABASES["default"].get("OPTIONS", {}),
+    }
+
 AUTH_PASSWORD_VALIDATORS = [
     {"NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"},
     {"NAME": "django.contrib.auth.password_validation.MinimumLengthValidator"},
