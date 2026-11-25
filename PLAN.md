@@ -114,6 +114,51 @@
 - Позиции: пересчёт внутри колонки при перемещении.
 - **Готово, когда:** тесты покрывают генерацию ключей и префиксов, `done_at`, перемещение, поиск.
 
+#### Подплан шага 2
+
+**Контекст.** Шаг 1 дал модели с инвариантами (ключи, `done_at`, констрейнты). Шаг 2 — `backlog/services.py`, единственное место бизнес-логики: MCP-тулы (шаг 3) и UI (шаг 5) только вызывают его. Сервисы синхронные (MCP обернёт в `sync_to_async` и сформирует ответ внутри той же sync-функции), принимают простые значения (slug, key, строки choices) и возвращают модели; формат ответов — дело MCP/UI.
+
+1. **Ошибки:** `ServiceError(Exception)` → `NotFound`, `InvalidInput`, `Conflict`. Сообщения на английском, рассчитаны на Claude: что не так и что делать (`Unknown project 'blg'. Available: django-blog, agenda`). `ValidationError` из `full_clean()` → `InvalidInput` с перечнем полей; `IntegrityError` в мутациях (гонка за slug/key_prefix) → `Conflict`. `OperationalError` (SQLite lock timeout) не оборачиваем — это инфраструктурная ошибка, её ловит общий обработчик MCP/UI.
+2. **Транзакции:** каждая мутация целиком (`create_project`, `add_item`, `update_item`, `move_item`, `add_note`) — в `transaction.atomic()` от первого чтения до последней записи. С `transaction_mode=IMMEDIATE` это сразу берёт write-lock, stale read/lost update исключены.
+3. **Валидация входа:**
+   - проект по slug, `NotFound` со списком активных slug; запись по key регистронезависимо (`blog-12` → `BLOG-12`), `NotFound`;
+   - `type`, `status`, `source`, `author` — строки из choices, `priority` — `int` 1–3 или `None`, `waiting_for_me` — строго `bool`, `limit` — 1..100; ошибка перечисляет допустимые значения;
+   - строки `strip()`; пустой `title`/`name`/`text`/`query` — `InvalidInput`; длины (`title`, `source_ref`, …) — через `full_clean()`.
+4. **Проекты:**
+   - `create_project(name, description="", slug=None, color=None)`: slug = `slugify(name)`, явный slug приводится к нижнему регистру и валидируется как slug; пустой — `InvalidInput`; занятый — `InvalidInput` (без авто-суффикса: дубль проекта скорее ошибка Claude). `color=None` — поле не передаётся, работает default модели. Префикс выводит модель.
+   - `list_projects(include_archived=False)`.
+5. **Порядок в колонке** — единственный источник: `(position, id)` внутри колонки статуса по всем проектам. Позиции не обязаны быть плотными (дыры после ухода карточки безвредны), но при вставке не дублируются:
+   - вставка перед якорем: `position >= anchor.position` в колонке (кроме самой записи) сдвигаются `update(position=F("position") + 1)` одним запросом, запись получает `anchor.position`;
+   - вставка в конец: `max(position) + 1`; в начало: сдвиг всей колонки на +1, запись получает 0;
+   - соседи двигаются через `QuerySet.update()` — их `updated_at` не меняется (это не правка записи); сама запись сохраняется через `save(update_fields={"status", "position"})`, чтобы `done_at` шёл через `Item.save()`. `bulk_update` статуса не делаем.
+6. **Записи:**
+   - `add_item(project, title, summary, type, priority=None, source="ui", source_ref="")`: архивный проект → `InvalidInput`. Статус `backlog`, в начало колонки (свежее видно сразу).
+   - `get_item(key)`: `select_related("project")`, `prefetch_related("notes")`; работает и для архивных проектов.
+   - `update_item(key, *, status=UNSET, title=UNSET, summary=UNSET, priority=UNSET, waiting_for_me=UNSET)`: сентинел `UNSET` отличает «не передано» от `priority=None` (сброс). Смена статуса — в начало новой колонки; тот же статус — позиция не трогается. Ничего не передано — `InvalidInput`.
+   - `move_item(key, status, before_key=None)`: якорь вместо индекса — UI шлёт ключ карточки, перед которой бросили (следующий сосед в SortableJS), `None` — в конец колонки. Якорь — видимая карточка, поэтому одинаково работает на общей доске, на доске с фильтром по проекту (порядок чужих карточек не меняется) и при скрытых архивных проектах; нет off-by-one при перемещении вниз. Якорь не в целевой колонке или неизвестен — `InvalidInput`; `before_key == key` — no-op.
+7. **Чтение и поиск** — единая политика архивов: `include_archived=False` по умолчанию; явно переданный `project` (даже архивный) показывает свои записи.
+   - `list_items(project=None, status=None, type=None, waiting_for_me=None, include_archived=False)`: колонки в порядке `Status` (`Case/When`), внутри `position, id`; `select_related("project")`. Возвращает ленивый QuerySet, чтобы UI мог резать Done («последние N», «ещё»); вычислять его надо внутри sync-кода.
+   - `search_items(query, project=None, limit=20, include_archived=False)`: слова запроса — AND, каждое `icontains` в title, summary или key (OR по полям); все статусы, включая done (цель — дубли). Порядок `-updated_at, -id`, возвращает список. Ограничение: в SQLite `icontains` регистронезависим только для ASCII (умлауты — нет); FTS5 — позже при необходимости.
+8. **Заметки:** `add_note(key, text, author="me")`: в той же транзакции обновляет `updated_at` записи (заметка = активность).
+9. **Тесты** (`backlog/tests/test_services.py`):
+   - проекты: slug из name, явный slug нормализуется, занятый slug, пустой name, `list_projects` скрывает архивные;
+   - `add_item`: ключ `BLOG-1`, статус backlog, встаёт первым, неизвестный проект (сообщение со списком slug), архивный проект, неверные type/priority/source;
+   - `get_item`/`update_item`: key регистронезависимо, `NotFound`, `priority=None` сбрасывает, непереданное не трогается, `done_at` через `update_item`, смена статуса ставит в начало колонки, пустой update, `waiting_for_me="yes"` отклоняется;
+   - `move_item`: вверх/вниз в колонке, между колонками, в пустую колонку, в конец (`None`), чередующиеся карточки двух проектов (перенос внутри одного проекта не меняет порядок чужих), якорь из другой колонки, `before_key == key`, `updated_at` соседей не меняется, `done_at` при переносе в/из done;
+   - `list_items`: фильтры, порядок колонок, архивные скрыты по умолчанию и видны при явном project;
+   - `search_items`: несколько слов (AND), регистр, по key, done находится, пустой запрос, limit;
+   - `add_note`: автор по умолчанию и `claude`, неверный author, пустой текст, `updated_at` записи растёт;
+   - `create_project` при `IntegrityError` → `Conflict` (через занятый вручную префикс/мок).
+
+**Не делаем сейчас:** FTS5; формат ответов (шаг 3); архивирование/редактирование проекта через сервисы (хватает admin); удаление записей; маппинг `OperationalError`.
+
+**Проверка (агент):** `uv run pytest`, `uv run ruff check`, `uv run ruff format --check`, `makemigrations --check` (новых миграций нет).
+**Проверка (пользователь, вручную):** `uv run manage.py shell` → `from backlog import services as s; s.create_project("Test"); s.add_item("test", "x", "why", "idea")`.
+
+**Коммиты:** (1) ошибки, валидация, проекты; (2) записи и порядок (`add_item`, `update_item`, `move_item`); (3) чтение, поиск, заметки; тесты — вместе с каждым из них.
+
+**Критика Codex учтена:** якорный `move_item` вместо индекса (архивные и фильтр по проекту, off-by-one вниз), транзакция на весь write-path, `status` только через `save()`, `Conflict` для `IntegrityError`, строгая валидация `author`/`priority`/`bool`/`limit`/`color`/slug, единый `include_archived`, сдвиг через `F()` вместо полной перенумерации колонки, tie-breaker в поиске. **Не согласен:** оборачивать `OperationalError` в сервисах — это не бизнес-ошибка, ей место в общем обработчике MCP/UI.
+
 ### 3. MCP-сервер
 - FastMCP, 8 тулов из спеки поверх сервисов.
 - Описания тулов: когда вызывать; `add_item` просит сначала вызвать `search_items`; `summary` должен быть понятен через две недели (почему, что обсуждали, решения).
