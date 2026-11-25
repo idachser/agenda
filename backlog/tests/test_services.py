@@ -1,0 +1,403 @@
+from datetime import timedelta
+
+import pytest
+from django.db import IntegrityError
+from django.utils import timezone
+
+from backlog import services
+from backlog.models import Item, Project, Status
+from backlog.services import Conflict, InvalidInput, NotFound
+
+pytestmark = pytest.mark.django_db
+
+
+@pytest.fixture
+def blog():
+    return services.create_project("Django Blog")
+
+
+@pytest.fixture
+def shop():
+    return services.create_project("Shop")
+
+
+def add(project="django-blog", title="Something", **kwargs):
+    kwargs.setdefault("summary", "Why it matters")
+    kwargs.setdefault("type", "idea")
+    return services.add_item(project, title, **kwargs)
+
+
+def column(status=Status.BACKLOG):
+    return list(services.list_items(status=status).values_list("key", flat=True))
+
+
+def age(item, days=1):
+    past = timezone.now() - timedelta(days=days)
+    Item.objects.filter(pk=item.pk).update(updated_at=past)
+    return past
+
+
+# --- projects ---
+
+
+def test_create_project_derives_slug_and_prefix(blog):
+    assert (blog.slug, blog.key_prefix, blog.color) == ("django-blog", "BLOG", "#6b7280")
+
+
+def test_create_project_normalizes_explicit_slug():
+    project = services.create_project("X", slug="  My-Slug ", color="#112233")
+    assert (project.slug, project.color) == ("my-slug", "#112233")
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"name": "  "},
+        {"name": "Тест"},
+        {"name": "X", "slug": "not a slug"},
+        {"name": "X", "color": "red"},
+    ],
+)
+def test_create_project_rejects_bad_input(kwargs):
+    with pytest.raises(InvalidInput):
+        services.create_project(**kwargs)
+
+
+def test_create_project_rejects_taken_slug(blog):
+    with pytest.raises(InvalidInput, match="already exists"):
+        services.create_project("Django Blog")
+
+
+def test_create_project_integrity_error_is_conflict(monkeypatch):
+    def fail(*args, **kwargs):
+        raise IntegrityError("UNIQUE constraint failed")
+
+    monkeypatch.setattr(Project, "save", fail)
+    with pytest.raises(Conflict):
+        services.create_project("Race")
+
+
+def test_list_projects_hides_archived(blog, shop):
+    Project.objects.filter(pk=shop.pk).update(archived=True)
+    assert services.list_projects() == [blog]
+    assert services.list_projects(include_archived=True) == [blog, shop]
+
+
+# --- add_item ---
+
+
+def test_add_item_goes_to_top_of_backlog(blog):
+    first = add()
+    second = add()
+    assert (first.key, first.status, second.key) == ("BLOG-1", Status.BACKLOG, "BLOG-2")
+    assert column() == ["BLOG-2", "BLOG-1"]
+
+
+def test_add_item_unknown_project_lists_available(blog, shop):
+    with pytest.raises(NotFound, match="Available projects: django-blog, shop"):
+        add("blg")
+
+
+def test_add_item_rejects_archived_project(blog):
+    Project.objects.filter(pk=blog.pk).update(archived=True)
+    with pytest.raises(InvalidInput, match="archived"):
+        add()
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"type": "epic"},
+        {"priority": 4},
+        {"priority": "1"},
+        {"priority": True},
+        {"source": "email"},
+        {"title": " "},
+        {"title": "x" * 201},
+        {"source_ref": "x" * 501},
+    ],
+)
+def test_add_item_rejects_bad_input(blog, kwargs):
+    with pytest.raises(InvalidInput):
+        add(**kwargs)
+    assert not Item.objects.exists()
+
+
+# --- get_item / update_item ---
+
+
+def test_get_item_is_case_insensitive(blog):
+    add()
+    assert services.get_item(" blog-1 ").key == "BLOG-1"
+
+
+def test_get_item_unknown_key(blog):
+    with pytest.raises(NotFound):
+        services.get_item("BLOG-99")
+
+
+def test_update_item_changes_only_passed_fields(blog):
+    add(priority=1, summary="Original")
+    item = services.update_item("BLOG-1", title="New", waiting_for_me=True)
+    assert (item.title, item.summary, item.priority, item.waiting_for_me) == (
+        "New",
+        "Original",
+        1,
+        True,
+    )
+    assert services.update_item("BLOG-1", priority=None).priority is None
+
+
+def test_update_item_status_sets_done_at_and_moves_to_top(blog):
+    add()
+    add()
+    services.update_item("BLOG-2", status="ready")
+    done = services.update_item("BLOG-1", status="done")
+    assert done.done_at is not None
+    services.update_item("BLOG-2", status="done")
+    assert column(Status.DONE) == ["BLOG-2", "BLOG-1"]
+    back = services.update_item("BLOG-1", status="review")
+    assert back.done_at is None
+
+
+def test_update_item_same_status_keeps_position(blog):
+    add()
+    add()
+    services.update_item("BLOG-1", status="backlog")
+    assert column() == ["BLOG-2", "BLOG-1"]
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [{}, {"waiting_for_me": "yes"}, {"status": "doing"}, {"title": ""}],
+)
+def test_update_item_rejects_bad_input(blog, kwargs):
+    add()
+    with pytest.raises(InvalidInput):
+        services.update_item("BLOG-1", **kwargs)
+
+
+# --- move_item ---
+
+
+@pytest.fixture
+def five(blog):
+    for _ in range(5):
+        add()
+    assert column() == ["BLOG-5", "BLOG-4", "BLOG-3", "BLOG-2", "BLOG-1"]
+
+
+def test_move_up_within_column(five):
+    services.move_item("BLOG-1", "backlog", before_key="BLOG-4")
+    assert column() == ["BLOG-5", "BLOG-1", "BLOG-4", "BLOG-3", "BLOG-2"]
+
+
+def test_move_down_within_column(five):
+    services.move_item("BLOG-5", "backlog", before_key="BLOG-2")
+    assert column() == ["BLOG-4", "BLOG-3", "BLOG-5", "BLOG-2", "BLOG-1"]
+
+
+def test_move_to_end(five):
+    services.move_item("BLOG-5", "backlog")
+    assert column() == ["BLOG-4", "BLOG-3", "BLOG-2", "BLOG-1", "BLOG-5"]
+
+
+def test_move_between_columns(five):
+    services.move_item("BLOG-3", "ready")
+    services.move_item("BLOG-1", "ready")
+    services.move_item("BLOG-5", "ready", before_key="BLOG-1")
+    assert column(Status.READY) == ["BLOG-3", "BLOG-5", "BLOG-1"]
+    assert column() == ["BLOG-4", "BLOG-2"]
+
+
+def test_move_in_and_out_of_done_sets_done_at(five):
+    assert services.move_item("BLOG-1", "done").done_at is not None
+    assert services.move_item("BLOG-1", "review").done_at is None
+
+
+def test_move_keeps_other_projects_order(blog, shop):
+    for project in ["django-blog", "shop", "django-blog", "shop", "django-blog"]:
+        add(project)
+    assert column() == ["BLOG-3", "SHOP-2", "BLOG-2", "SHOP-1", "BLOG-1"]
+    # Filtered board shows BLOG-3, BLOG-2, BLOG-1; drag BLOG-1 in front of BLOG-2.
+    services.move_item("BLOG-1", "backlog", before_key="BLOG-2")
+    assert column() == ["BLOG-3", "SHOP-2", "BLOG-1", "BLOG-2", "SHOP-1"]
+    shop_order = list(services.list_items(project="shop").values_list("key", flat=True))
+    assert shop_order == ["SHOP-2", "SHOP-1"]
+
+
+def test_move_leaves_neighbours_updated_at(five):
+    items = {key: Item.objects.get(key=key) for key in ["BLOG-4", "BLOG-2"]}
+    stamps = {key: age(item) for key, item in items.items()}
+    services.move_item("BLOG-1", "backlog", before_key="BLOG-4")
+    for key, stamp in stamps.items():
+        assert Item.objects.get(key=key).updated_at == stamp
+
+
+def test_move_handles_tied_positions(blog):
+    for _ in range(3):
+        add()
+    Item.objects.update(position=0)
+    assert column() == ["BLOG-1", "BLOG-2", "BLOG-3"]
+    services.move_item("BLOG-3", "backlog", before_key="BLOG-2")
+    assert column() == ["BLOG-1", "BLOG-3", "BLOG-2"]
+
+
+def test_move_before_itself_is_noop(five):
+    services.move_item("BLOG-3", "backlog", before_key="blog-3")
+    assert column() == ["BLOG-5", "BLOG-4", "BLOG-3", "BLOG-2", "BLOG-1"]
+
+
+@pytest.mark.parametrize(
+    ("status", "before_key"),
+    [("ready", "BLOG-2"), ("backlog", "BLOG-99"), ("ready", "BLOG-3"), ("later", None)],
+)
+def test_move_rejects_bad_anchor_or_status(five, status, before_key):
+    with pytest.raises(InvalidInput):
+        services.move_item("BLOG-3", status, before_key=before_key)
+
+
+# --- list_items ---
+
+
+def test_list_items_board_order_and_filters(blog, shop):
+    add(type="bug")
+    add("shop")
+    services.update_item("BLOG-1", status="done")
+    services.update_item("SHOP-1", status="running", waiting_for_me=True)
+    add(title="Fresh")
+    assert list(services.list_items().values_list("key", flat=True)) == [
+        "BLOG-2",
+        "SHOP-1",
+        "BLOG-1",
+    ]
+    assert [i.key for i in services.list_items(project="django-blog")] == ["BLOG-2", "BLOG-1"]
+    assert [i.key for i in services.list_items(type="bug")] == ["BLOG-1"]
+    assert [i.key for i in services.list_items(waiting_for_me=True)] == ["SHOP-1"]
+
+
+def test_list_items_archived_hidden_unless_explicit(blog, shop):
+    add()
+    add("shop")
+    Project.objects.filter(pk=shop.pk).update(archived=True)
+    assert [i.key for i in services.list_items()] == ["BLOG-1"]
+    assert [i.key for i in services.list_items(include_archived=True)] == ["SHOP-1", "BLOG-1"]
+    assert [i.key for i in services.list_items(project="shop")] == ["SHOP-1"]
+
+
+# --- search_items ---
+
+
+def test_search_requires_all_words_in_any_field(blog):
+    add(title="Dark mode", summary="Users want a dark theme")
+    add(title="Dark corners", summary="Fix padding")
+    add(title="Theme switcher", summary="Light only")
+    assert [i.key for i in services.search_items("DARK theme")] == ["BLOG-1"]
+    assert [i.key for i in services.search_items("dark")] == ["BLOG-2", "BLOG-1"]
+
+
+def test_search_finds_by_key_and_done_items(blog):
+    add()
+    services.update_item("BLOG-1", status="done")
+    assert [i.key for i in services.search_items("blog-1")] == ["BLOG-1"]
+
+
+def test_search_orders_by_recent_activity_and_limits(blog):
+    first = add(title="Dark one")
+    add(title="Dark two")
+    age(Item.objects.get(key="BLOG-2"))
+    assert [i.key for i in services.search_items("dark")] == [first.key, "BLOG-2"]
+    assert len(services.search_items("dark", limit=1)) == 1
+
+
+@pytest.mark.parametrize("kwargs", [{"query": " "}, {"query": "x", "limit": 0}])
+def test_search_rejects_bad_input(blog, kwargs):
+    with pytest.raises(InvalidInput):
+        services.search_items(**kwargs)
+
+
+# --- add_note ---
+
+
+def test_add_note_bumps_item_activity(blog):
+    item = add()
+    stamp = age(item)
+    note = services.add_note("blog-1", "  Progress  ")
+    assert (note.text, note.author) == ("Progress", "me")
+    assert Item.objects.get(pk=item.pk).updated_at > stamp
+    assert services.add_note("BLOG-1", "Done", author="claude").author == "claude"
+    assert [n.text for n in services.get_item("BLOG-1").notes.all()] == ["Progress", "Done"]
+
+
+@pytest.mark.parametrize("kwargs", [{"text": " "}, {"text": "x", "author": "bot"}])
+def test_add_note_rejects_bad_input(blog, kwargs):
+    add()
+    with pytest.raises(InvalidInput):
+        services.add_note("BLOG-1", **kwargs)
+
+
+# --- review fixes ---
+
+
+def test_mixed_case_slug_from_admin_is_found():
+    Project.objects.create(name="My Proj", slug="MyProj")
+    assert add("myproj").key == "MYPROJ-1"
+    with pytest.raises(InvalidInput, match="already exists"):
+        services.create_project("Other", slug="myproj")
+
+
+def test_ambiguous_slug_case_is_rejected():
+    Project.objects.create(name="A", slug="MyProj")
+    Project.objects.create(name="B", slug="MYPROJ")
+    with pytest.raises(InvalidInput, match="ambiguous"):
+        add("myproj")
+    assert add("MYPROJ").project.name == "B"
+
+
+def test_choices_and_color_are_stripped(blog):
+    item = add(type=" bug ", source=" chat ")
+    assert (item.type, item.source) == ("bug", "chat")
+    assert services.update_item(item.key, status=" ready ").status == "ready"
+    assert services.add_note(item.key, "x", author=" claude ").author == "claude"
+    assert services.create_project("Colored", color=" #112233 ").color == "#112233"
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda: services.list_projects(include_archived="false"),
+        lambda: services.list_items(include_archived="false"),
+        lambda: services.search_items("x", include_archived=1),
+    ],
+)
+def test_include_archived_must_be_bool(call):
+    with pytest.raises(InvalidInput):
+        call()
+
+
+def test_search_archive_policy(blog, shop):
+    add(title="Dark blog")
+    add("shop", title="Dark shop")
+    Project.objects.filter(pk=shop.pk).update(archived=True)
+    assert [i.key for i in services.search_items("dark")] == ["BLOG-1"]
+    assert [i.key for i in services.search_items("dark", include_archived=True)] == [
+        "SHOP-1",
+        "BLOG-1",
+    ]
+    assert [i.key for i in services.search_items("dark", project="shop")] == ["SHOP-1"]
+
+
+def test_search_exact_key_comes_first(blog):
+    for _ in range(12):
+        add()
+    assert [i.key for i in services.search_items("blog-1", limit=2)] == ["BLOG-1", "BLOG-12"]
+
+
+def test_integrity_error_message_has_no_retry_hint(monkeypatch):
+    def fail(*args, **kwargs):
+        raise IntegrityError("CHECK constraint failed")
+
+    monkeypatch.setattr(Project, "save", fail)
+    with pytest.raises(Conflict) as excinfo:
+        services.create_project("Race")
+    assert "try again" not in str(excinfo.value)
