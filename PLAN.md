@@ -289,6 +289,85 @@
 - Мобильная вёрстка: колонки скроллятся горизонтально.
 - **Готово, когда:** всё из раздела «Web-UI» спеки работает в браузере, включая телефонную ширину.
 
+#### Подплан шага 5
+
+**Контекст.** Данные, сервисы и MCP готовы, но смотреть и двигать записи можно только в admin. Шаг 5 даёт Kanban-доску из раздела «Web-UI» спеки: Django-шаблоны + HTMX + SortableJS, без SPA. Вся логика остаётся в `backlog/services.py`, view — тонкие обёртки, как MCP-тулы.
+
+**Решения.**
+- **Ассеты вендорим** в `static/vendor/` (htmx 2.0.x, SortableJS 1.15.x, точные версии, минифицированные файлы с лицензией в шапке) — без CDN: нет внешней зависимости и утечки посещений. Свой CSS `static/css/app.css` без фреймворка (светлая/тёмная тема через `prefers-color-scheme` — пара CSS-переменных), свой JS `static/js/board.js`.
+- **Статика под uvicorn:** `runserver` её раздаёт, uvicorn — нет. В `config/asgi.py` Django-приложение при `DEBUG` оборачивается в `ASGIStaticFilesHandler` (есть в Django, новых зависимостей нет). В проде статику отдаёт nginx после `collectstatic` (шаг 7).
+- **Язык UI — английский**, как label'ы choices в моделях. i18n не включаем.
+- **HTMX только там, где без него никак:** drag & drop и «Show more» в Done. Детальная страница, правка, заметки и быстрое создание — обычные формы с POST → redirect (PRG): меньше кода, работает без JS, проще тестировать.
+- **Порядок в Done — по `position`**, как в остальных колонках (иначе drag внутри Done бессмыслен). `update_item` кладёт закрытую запись наверх, drag кладёт туда, куда бросили, — сверху недавние. Показываем первые `DONE_LIMIT = 20`, «Show N more» подгружает остальные одним запросом.
+
+**1. Логин** (`config/urls.py`, `config/settings.py`, `templates/registration/login.html`):
+- `LoginView`/`LogoutView` на `/login/` и `/logout/` (logout — POST-форма в шапке); `LOGIN_URL`, `LOGIN_REDIRECT_URL = "board"`, `LOGOUT_REDIRECT_URL = "login"`. `LoginView` сам отсекает чужой `next`.
+- Все view — под `login_required`. Свой декоратор для HTMX-запросов без сессии: `401` + `HX-Redirect` на логин, `next` — путь страницы из `HX-Current-URL` (не URL самого `move`), собранный через `redirect_to_login`. Иначе htmx вставил бы страницу логина внутрь колонки. htmx 2 обрабатывает `HX-Redirect` до проверки статуса — проверить в браузере.
+
+**2. Сервисы** (`backlog/services.py`) — только то, чего не хватает UI:
+- `board(project=None, waiting_for_me=None, done_limit=DONE_LIMIT)` → колонки `{status, label, items, count, more}` в порядке `Status`; `count` — полный, `items` у Done обрезаны, `more` — число скрытых. Построен на `list_items` (те же фильтры, архивные скрыты) плюс один `values("status").annotate(Count)`.
+- `done_rest(project, waiting_for_me, offset)` — оставшиеся карточки Done для «Show more».
+- `sidebar()` → активные проекты с числом открытых (не done) записей и число `waiting_for_me` не в done.
+
+**3. URL и view** (`backlog/views.py`, `backlog/urls.py`):
+
+| URL | Метод | Что делает |
+|---|---|---|
+| `/` | GET | доска; `?project=<slug>`, `?waiting=1` |
+| `/board/done/` | GET (HTMX) | остаток Done, те же фильтры |
+| `/items/new/` | GET, POST | форма создания (страница; `?project=` предвыбирает) → `add_item(source="ui")` → redirect на доску |
+| `/items/<key>/` | GET, POST | детальная страница; POST — правка через `update_item` → redirect |
+| `/items/<key>/notes/` | POST | `add_note(author="me")` → redirect на детальную |
+| `/items/<key>/move/` | POST (HTMX) | `move_item(key, status, before_key)` |
+
+- `django.forms.Form` только для парсинга/типов (priority `""`/`1..3` → `int|None`, мусор → ошибка формы; checkbox → bool); суть валидирует сервис. `ServiceError` при POST формы → форма с ошибкой, статус 400. `NotFound` → 404. Неизвестный `?project=` → 404; архивный проект по прямой ссылке показывается, в сайдбаре его нет.
+- CSRF: токен в `<meta>`, `board.js` добавляет `X-CSRFToken` в `htmx:configRequest` — так он попадает и в `htmx.ajax`. Обычные формы — `{% csrf_token %}`.
+
+**4. Шаблоны** (`templates/`): `base.html` (шапка: название, «+», logout; сайдбар; контент), `backlog/board.html`, партиалы `_column.html`, `_card.html`, `_counts.html` (OOB-счётчики колонок и сайдбара), `backlog/item_detail.html`, `backlog/item_new.html`.
+- **Карточка:** `<div class="card">` с полосой цвета проекта (`style="--project: {{ color }}"`; цвет валидирован регэкспом и `max_length=7`, плюс автоэкранирование), key, title-ссылка, растянутая на всю карточку через `::after`, иконка типа (маленький inline-SVG-спрайт с `aria-label`), источник (`Chat` / `Claude Code`; `ui` не показываем), бейдж «waiting», маркер приоритета.
+- **Сайдбар:** «Waiting for you (N)» → `?waiting=1`; «All projects»; проекты с цветной точкой и счётчиком открытых; активный фильтр подсвечен. Уже 768px — сайдбар над доской в `<details>`.
+- **Колонки:** заголовок со счётчиком; «+» в шапке и у Backlog ведёт на `/items/new/?project=…&next=…`. Колонки на телефоне — горизонтальный скролл со `scroll-snap`.
+- **Детальная страница:** key, проект, тип, источник и `source_ref`, даты; форма правки (title, summary, status, priority, waiting_for_me) сразу на странице; summary в режиме просмотра — `linebreaksbr`; заметки с автором и временем, форма новой заметки внизу; ссылка «← Board».
+- **Создание:** select активных проектов, title, type (по умолчанию `idea`), priority, summary. Успех → redirect на `next` (проверенный `url_has_allowed_host_and_scheme`) или на доску. Нет проектов — подсказка создать проект в admin или через MCP.
+
+**5. Drag & drop** (`static/js/board.js`):
+- SortableJS на каждом списке карточек, общая `group`, `draggable: ".card"`, `delay` + `delayOnTouchOnly: true`, чтобы на телефоне горизонтальный скролл не начинал перетаскивание. Ссылка в карточке — `draggable="false"`.
+- `onEnd`: `evt.from === evt.to && oldIndex === newIndex` → ничего. Иначе якорь `before` — ближайший следующий `.card` в целевом списке; если его нет, а у колонки есть скрытый остаток («Show more» несёт `data-next-key` — key первой скрытой карточки), — этот key; иначе пусто (в конец). Так карточка, брошенная в низ свёрнутой Done, остаётся видимой там, куда её бросили.
+- `htmx.ajax("POST", url, {values, swap: "none"})`. Ответ 200 — `_counts.html` с `hx-swap-oob` (счётчики колонок и сайдбара). Не-2xx (htmx 2 их не свапает) — в `htmx:responseError` показываем сообщение и перезагружаем страницу: DOM возвращается к состоянию сервера.
+- «Show more»: `hx-get="/board/done/?…"`, `hx-target` — сама кнопка, `hx-swap="outerHTML"`; ответ — оставшиеся карточки, Sortable уже висит на списке.
+
+**6. Тесты** (`backlog/tests/test_views.py`; `board`/`sidebar`/`done_rest` — в `test_services.py`):
+- без логина: страницы → 302 на `/login/`; HTMX-запрос → 401 + `HX-Redirect` с `next` из `HX-Current-URL`; логин с `next=//evil.com` → на доску; logout по POST;
+- CSRF: `Client(enforce_csrf_checks=True)` — `move` без токена → 403, с заголовком `X-CSRFToken` → 200;
+- статика: ASGI-приложение при `DEBUG` отдаёт `static/vendor/htmx…`;
+- доска: 5 колонок, счётчики, фильтр по проекту и `waiting=1`, неизвестный проект → 404, архивные скрыты на общей доске, Done обрезана, `data-next-key` верный, `/board/done/` отдаёт остаток;
+- `move`: статус и позиция через якорь, пустой `before` → в конец, якорь в другой колонке (сдвинут параллельно) → 400, неверный статус → 400, неизвестный key → 404, GET → 405, ответ содержит OOB-счётчики; move с якорем на доске `waiting=1`;
+- детальная: summary и заметки видны; правка меняет поля, пустой title и priority `"abc"`/`"5"` → 400 с ошибкой; заметка с `author=me`;
+- создание: `source=ui`, статус backlog, архивный проект → 400, `next` на чужой хост игнорируется;
+- `board`/`sidebar`: счётчики не зависят от `done_limit`, архивные проекты не попадают.
+
+**Не делаем сейчас:** правку типа и проекта записи, создание/архивирование проектов из UI (admin/MCP), удаление записей, markdown в summary, поиск в UI, live-обновление доски при изменениях через MCP, i18n.
+
+**Проверка (агент):** `uv run pytest`, `uv run ruff check`, `uv run ruff format --check`, `makemigrations --check`; запуск `uvicorn` и прогон в браузере (desktop и 375px), если браузер доступен.
+
+**Проверка (пользователь, вручную):**
+1. `uv run manage.py createsuperuser` (если ещё нет), `uv run uvicorn config.asgi:application`, открыть `http://localhost:8000/` → редирект на логин.
+2. Создать запись через «+», перетащить между колонками и внутри колонки, обновить страницу — порядок сохранился.
+3. Открыть карточку, поправить, добавить заметку; отметить waiting — появилась в сайдбаре.
+4. DevTools → ширина телефона: колонки скроллятся горизонтально, drag работает пальцем (эмуляция touch).
+
+**Коммиты:**
+1. Подплан в `PLAN.md`.
+2. Вендорные htmx/SortableJS, статика под ASGI, базовый шаблон, CSS, логин/логаут.
+3. Сервисы `board`/`done_rest`/`sidebar` + тесты.
+4. Доска, сайдбар, фильтры, Done «Show more» + тесты.
+5. Drag & drop: `move`, `board.js`, HTMX-декоратор логина + тесты.
+6. Детальная страница, правка, заметки + тесты.
+7. Создание записи + тесты.
+8. CLAUDE.md: UI-маршруты и где лежат ассеты.
+
+**Критика (агент на Sonnet вместо Codex, у которого кончился лимит) учтена:** htmx 2 не свапает 4xx — откат через перезагрузку в `htmx:responseError`; `swap: "none"` для `htmx.ajax`; статика под uvicorn через `ASGIStaticFilesHandler`; якорь — только `.card`, сравнение `evt.from === evt.to`; `delayOnTouchOnly`, `draggable="false"` на ссылке; CSRF через `htmx:configRequest`; `next` из `HX-Current-URL`; брошенная в низ свёрнутой Done карточка не прячется (`data-next-key`); правка/заметки/создание — обычные формы с PRG вместо HTMX. **Не согласен:** цвет с `\n` — не пройдёт `max_length=7`; `?done=all` с `hx-select` вместо `/board/done/` рендерил бы всю доску ради одной колонки; объединять агрегаты сайдбара в один запрос — экономия без пользы.
+
 ### 6. Тесты
 - Модели, сервисы, MCP-тулы (in-memory клиент), auth MCP (401 без токена), основные view (логин обязателен, move).
 - **Готово, когда:** `uv run pytest` и `uv run ruff check` зелёные.
