@@ -12,17 +12,35 @@
   --project: #6b7280;
   color-scheme: light dark;
 }
+/* Theme: data-theme on <html> forces light or dark; without it the system decides.
+   The two dark blocks must stay identical. */
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] {
+  --bg: #0d1117;
+  --surface: #161b22;
+  --text: #e6edf3;
+  --muted: #8d96a0;
+  --border: #30363d;
+  --accent: #4493f8;
+  --accent-text: #0d1117;
+  --danger: #f85149;
+  --waiting: #e3b341;
+  --waiting-bg: #3b2e0a;
+  color-scheme: dark;
+}
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     --bg: #0d1117;
     --surface: #161b22;
     --text: #e6edf3;
     --muted: #8d96a0;
     --border: #30363d;
     --accent: #4493f8;
+    --accent-text: #0d1117;
     --danger: #f85149;
     --waiting: #e3b341;
     --waiting-bg: #3b2e0a;
+    color-scheme: dark;
   }
 }
 
@@ -49,11 +67,12 @@ h2 { font-size: 1rem; margin: 0; }
 .brand { font-weight: 700; color: var(--text); text-decoration: none; }
 .topbar-actions { display: flex; gap: .5rem; align-items: center; }
 .topbar-actions form { margin: 0; }
+.topbar-actions .theme { min-width: 7.5rem; }
 
 .button {
   display: inline-block; padding: .4rem .8rem; border-radius: 6px;
   border: 1px solid var(--border); background: var(--surface); color: var(--text);
-  font: inherit; text-decoration: none; cursor: pointer;
+  font: inherit; text-decoration: none; cursor: pointer; white-space: nowrap;
 }
 .button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
 
@@ -73,7 +92,7 @@ input[type="color"] { width: 4rem; height: 2.25rem; padding: .15rem; }
 .side-link:hover { background: var(--surface); }
 .side-link.active { background: var(--surface); font-weight: 600; box-shadow: inset 3px 0 var(--accent); }
 .side-link .count { margin-left: auto; }
-.dot { width: .65rem; height: .65rem; border-radius: 50%; background: var(--project); flex: none; }
+.dot { width: .65rem; height: .65rem; border-radius: 50%; background: var(--project); border: 1px solid var(--border); flex: none; }
 .count { color: var(--muted); font-size: .85rem; font-variant-numeric: tabular-nums; }
 
 .board {
@@ -139,6 +158,10 @@ input[type="checkbox"] { width: auto; }
 .field.invalid input, .field.invalid select, .field.invalid textarea { border-color: var(--danger); }
 
 @media (max-width: 767px) {
+  .topbar { padding: .5rem .75rem; gap: .5rem; }
+  .topbar-actions { gap: .35rem; }
+  .topbar-actions .button { padding: .35rem .55rem; }
+  .topbar-actions .theme { min-width: 0; }
   .layout { flex-direction: column; align-items: stretch; }
   .sidebar { position: static; flex: none; padding: .5rem 1rem 0; }
   .sidebar > summary { display: list-item; cursor: pointer; font-weight: 600; padding: .25rem 0; }

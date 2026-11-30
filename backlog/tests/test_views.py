@@ -80,6 +80,12 @@ def test_login_ignores_foreign_next(client, user):
     assert response["Location"] == reverse("board")
 
 
+def test_pages_load_the_theme_switch(client):
+    content = client.get("/login/").content.decode()
+    assert 'id="theme-toggle"' in content and "js/theme.js" in content
+    assert content.index('localStorage.getItem("theme")') < content.index("css/app.css")
+
+
 def test_logout_is_post_only(ui):
     assert ui.get("/logout/").status_code == 405
     assert ui.post("/logout/")["Location"] == reverse("login")
