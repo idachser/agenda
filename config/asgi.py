@@ -8,6 +8,7 @@ os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
 django_application = get_asgi_application()
 
 from django.conf import settings  # noqa: E402
+from django.contrib.staticfiles.handlers import ASGIStaticFilesHandler  # noqa: E402
 from django.core.exceptions import ImproperlyConfigured  # noqa: E402
 from mcp.server.transport_security import TransportSecuritySettings  # noqa: E402
 
@@ -45,6 +46,10 @@ def build_application():
 
     Each call builds a fresh MCP app, because its session manager can run only once.
     """
+    # uvicorn, unlike runserver, serves no static files; in production nginx does.
+    django_app = (
+        ASGIStaticFilesHandler(django_application) if settings.DEBUG else django_application
+    )
     mcp_application = server.streamable_http_app(
         streamable_http_path=MCP_PATH,
         stateless_http=True,
@@ -61,7 +66,7 @@ def build_application():
             scope = {**scope, "path": MCP_PATH, "raw_path": MCP_PATH.encode()}
             await mcp_application(scope, receive, send)
         else:
-            await django_application(scope, receive, send)
+            await django_app(scope, receive, send)
 
     return application
 

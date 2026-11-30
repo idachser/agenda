@@ -157,3 +157,15 @@ def test_wildcard_allowed_host_is_rejected(settings, host):
     settings.ALLOWED_HOSTS = ["localhost", host]
     with pytest.raises(ImproperlyConfigured):
         build_application()
+
+
+def test_static_files_are_served_only_in_debug(settings):
+    path = "/static/vendor/htmx-2.0.4.min.js"
+    settings.DEBUG = True
+    with TestClient(build_application()) as client:
+        response = client.get(path)
+    assert response.status_code == 200
+    assert "htmx" in response.text[:100]
+    settings.DEBUG = False
+    with TestClient(build_application()) as client:
+        assert client.get(path).status_code == 404
