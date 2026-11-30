@@ -401,3 +401,94 @@ def test_integrity_error_message_has_no_retry_hint(monkeypatch):
     with pytest.raises(Conflict) as excinfo:
         services.create_project("Race")
     assert "try again" not in str(excinfo.value)
+
+
+# --- board ---
+
+
+def done_items(count, project="django-blog"):
+    items = [add(project, f"Done {n}") for n in range(count)]
+    for item in items:
+        services.update_item(item.key, status="done")
+    return list(services.list_items(status="done").values_list("key", flat=True))
+
+
+def test_board_has_all_columns_with_full_counts(blog):
+    add(title="A")
+    running = add(title="B")
+    services.update_item(running.key, status="running")
+    keys = done_items(3)
+    columns = services.board(done_limit=2)
+    assert [c["status"] for c in columns] == Status.values
+    by_status = {c["status"]: c for c in columns}
+    assert by_status["backlog"]["count"] == 1
+    assert [i.key for i in by_status["running"]["items"]] == [running.key]
+    done = by_status["done"]
+    assert (done["count"], done["more"], done["next_key"]) == (3, 1, keys[2])
+    assert [i.key for i in done["items"]] == keys[:2]
+
+
+def test_board_done_without_hidden_cards(blog):
+    done_items(2)
+    done = services.board(done_limit=2)[-1]
+    assert (done["more"], done["next_key"]) == (0, None)
+
+
+def test_board_filters_and_hides_archived(blog, shop):
+    add(title="Blog")
+    add("shop", title="Shop", summary="x")
+    waiting = add(title="Waiting")
+    services.update_item(waiting.key, waiting_for_me=True)
+    assert services.column_counts(project="shop")["backlog"] == 1
+    assert [i.key for i in services.board(waiting_for_me=True)[0]["items"]] == [waiting.key]
+    Project.objects.filter(pk=shop.pk).update(archived=True)
+    assert services.column_counts()["backlog"] == 2
+    assert services.column_counts(project="shop")["backlog"] == 1
+
+
+def test_board_more_follows_the_slice_not_the_count(blog, monkeypatch):
+    done_items(2)
+    stale = {status: 0 for status in Status.values} | {"done": 3}
+    monkeypatch.setattr(services, "column_counts", lambda **kwargs: stale)
+    done = services.board(done_limit=2)[-1]
+    assert (done["more"], done["next_key"]) == (0, None)
+
+
+def test_board_rejects_bad_done_limit(blog):
+    with pytest.raises(InvalidInput):
+        services.board(done_limit=0)
+
+
+def test_done_rest_starts_at_the_given_card(blog):
+    keys = done_items(4)
+    assert [i.key for i in services.done_rest(keys[2])] == keys[2:]
+
+
+def test_done_rest_survives_a_drop_before_the_start(blog):
+    keys = done_items(3)
+    extra = add(title="Late")
+    services.move_item(extra.key, "done", before_key=keys[2])
+    rest = [i.key for i in services.done_rest(keys[2])]
+    assert rest == [keys[2]]
+
+
+def test_done_rest_rejects_a_start_that_is_not_done(blog):
+    item = add()
+    with pytest.raises(InvalidInput):
+        services.done_rest(item.key)
+    with pytest.raises(InvalidInput):
+        services.done_rest("NOPE-1")
+
+
+def test_sidebar_counts_open_items_of_active_projects(blog, shop):
+    add(title="Open")
+    done_items(1)
+    waiting = add("shop", title="W", summary="x")
+    services.update_item(waiting.key, waiting_for_me=True)
+    archived = services.create_project("Old")
+    old = add("old", title="Old", summary="x")
+    services.update_item(old.key, waiting_for_me=True)
+    Project.objects.filter(pk=archived.pk).update(archived=True)
+    sidebar = services.sidebar()
+    assert {p.slug: p.open_count for p in sidebar["projects"]} == {"django-blog": 1, "shop": 1}
+    assert sidebar["waiting"] == 1
