@@ -1,0 +1,13 @@
+<nav id="sidebar-nav"{% if oob %} hx-swap-oob="true"{% endif %}>
+  <a href="{% url 'board' %}?waiting=1" class="side-link{% if waiting %} active{% endif %}">Waiting for you <span class="count">{{ sidebar.waiting }}</span></a>
+  <a href="{% url 'board' %}" class="side-link{% if not current_project and not waiting %} active{% endif %}">All projects</a>
+  <h2 class="side-heading">Projects</h2>
+  {% for project in sidebar.projects %}
+    <a href="{% url 'board' %}?project={{ project.slug|urlencode }}" class="side-link{% if current_project.pk == project.pk %} active{% endif %}">
+      <span class="dot" style="--project: {{ project.color }}"></span>{{ project.name }}
+      <span class="count">{{ project.open_count }}</span>
+    </a>
+  {% empty %}
+    <p class="muted">No projects yet. Create one in the <a href="{% url 'admin:backlog_project_add' %}">admin</a> or via MCP.</p>
+  {% endfor %}
+</nav>

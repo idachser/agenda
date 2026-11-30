@@ -1,0 +1,5 @@
+<label class="field{% if field.errors %} invalid{% endif %}">
+  <span>{{ field.label }}</span>
+  {{ field }}
+  {% for error in field.errors %}<span class="error">{{ error }}</span>{% endfor %}
+</label>

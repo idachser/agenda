@@ -1,0 +1,365 @@
+import pytest
+from django.contrib.auth.models import User
+from django.test import Client
+from django.urls import reverse
+
+from backlog import services
+from backlog.models import Author, Item, Project, Source, Status
+
+pytestmark = pytest.mark.django_db
+
+HTMX = {"HTTP_HX_REQUEST": "true"}
+
+
+@pytest.fixture
+def user():
+    return User.objects.create_user("me", password="secret")
+
+
+@pytest.fixture
+def ui(client, user):
+    client.force_login(user)
+    return client
+
+
+@pytest.fixture
+def blog():
+    return services.create_project("Django Blog", color="#112233")
+
+
+def add(title="Something", project="django-blog", **kwargs):
+    kwargs.setdefault("summary", "Why it matters")
+    kwargs.setdefault("type", "idea")
+    return services.add_item(project, title, **kwargs)
+
+
+def keys(status):
+    return list(services.list_items(status=status).values_list("key", flat=True))
+
+
+# --- login ---
+
+
+@pytest.mark.parametrize(
+    "url", ["/", "/board/done/", "/items/new/", "/items/BLOG-1/", "/items/BLOG-1/notes/"]
+)
+def test_pages_require_login(client, url):
+    response = client.get(url)
+    assert response.status_code == 302
+    assert response["Location"].startswith("/login/?next=")
+
+
+def test_htmx_without_session_gets_hx_redirect_to_current_page(client):
+    response = client.post(
+        "/items/BLOG-1/move/", HTTP_HX_CURRENT_URL="http://testserver/?project=x", **HTMX
+    )
+    assert response.status_code == 401
+    assert response["HX-Redirect"] == "/login/?next=/%3Fproject%3Dx"
+
+
+def test_htmx_redirect_drops_a_foreign_host_from_the_current_url(client):
+    response = client.post(
+        "/items/BLOG-1/move/", HTTP_HX_CURRENT_URL="https://evil.com//evil.com/x?a=1", **HTMX
+    )
+    assert response["HX-Redirect"] == "/login/?next=/"
+
+
+def test_login_ignores_foreign_next(client, user):
+    response = client.post(
+        "/login/", {"username": "me", "password": "secret", "next": "//evil.com/"}
+    )
+    assert response.status_code == 302
+    assert response["Location"] == reverse("board")
+
+
+def test_logout_is_post_only(ui):
+    assert ui.get("/logout/").status_code == 405
+    assert ui.post("/logout/")["Location"] == reverse("login")
+    assert ui.get("/").status_code == 302
+
+
+def test_move_requires_csrf_token(user, blog):
+    item = add()
+    client = Client(enforce_csrf_checks=True)
+    client.force_login(user)
+    client.get("/")
+    url = f"/items/{item.key}/move/"
+    assert client.post(url, {"status": "ready"}, **HTMX).status_code == 403
+    token = client.cookies["csrftoken"].value
+    response = client.post(url, {"status": "ready"}, HTTP_X_CSRFTOKEN=token, **HTMX)
+    assert response.status_code == 200
+
+
+# --- board ---
+
+
+def test_board_shows_columns_counts_and_cards(ui, blog):
+    item = add("Write post", source=Source.CHAT)
+    response = ui.get("/")
+    assert response.status_code == 200
+    content = response.content.decode()
+    for label in Status.labels:
+        assert f"<h2>{label}</h2>" in content
+    assert '<span class="count" id="count-backlog">1</span>' in content
+    assert item.key in content and "Write post" in content
+    assert "--project: #112233" in content
+    assert ">Chat<" in content
+
+
+def test_board_filters_by_project_and_waiting(ui, blog):
+    services.create_project("Shop")
+    add("Blog card")
+    add("Shop card", project="shop")
+    waiting = add("Waiting card")
+    services.update_item(waiting.key, waiting_for_me=True)
+    assert "Shop card" not in ui.get("/?project=django-blog").content.decode()
+    content = ui.get("/?waiting=1").content.decode()
+    assert "Waiting card" in content and "Blog card" not in content
+
+
+def test_board_unknown_project_is_404(ui, blog):
+    assert ui.get("/?project=nope").status_code == 404
+
+
+def test_board_hides_archived_projects(ui, blog):
+    services.create_project("Old")
+    add("Old card", project="old")
+    Project.objects.filter(slug="old").update(archived=True)
+    content = ui.get("/").content.decode()
+    assert "Old card" not in content
+    assert "Old card" in ui.get("/?project=old").content.decode()
+
+
+def test_done_column_is_cut_and_show_more_loads_the_rest(ui, blog):
+    items = [add(f"Done {n}") for n in range(services.DONE_LIMIT + 2)]
+    for item in items:
+        services.update_item(item.key, status="done")
+    done = keys("done")
+    content = ui.get("/").content.decode()
+    assert f'data-next-key="{done[services.DONE_LIMIT]}"' in content
+    assert '<span class="more-count">2</span>' in content
+    shown = content.split('class="more"')[0]
+    assert f'data-key="{done[services.DONE_LIMIT - 1]}"' in shown
+    assert f'data-key="{done[services.DONE_LIMIT]}"' not in shown
+    response = ui.get(f"/board/done/?from={done[services.DONE_LIMIT]}", **HTMX)
+    assert response.status_code == 200
+    rest = response.content.decode()
+    assert rest.count('class="card"') == 2
+    assert all(f'data-key="{key}"' in rest for key in done[services.DONE_LIMIT :])
+
+
+def test_done_rest_applies_the_filters(ui, blog):
+    services.create_project("Shop")
+    items = [
+        add(f"Done {n}", project=project) for n in range(2) for project in ("django-blog", "shop")
+    ]
+    for item in items:
+        services.update_item(item.key, status="done")
+    start = keys("done")[0]
+    rest = ui.get(f"/board/done/?from={start}&project=shop", **HTMX).content.decode()
+    assert rest.count('class="card"') == 2 and "BLOG-" not in rest
+
+
+def test_archived_project_board_has_no_add_link(ui, blog):
+    Project.objects.filter(pk=blog.pk).update(archived=True)
+    content = ui.get("/?project=django-blog").content.decode()
+    assert 'class="add"' not in content
+    assert "/items/new/?project=" not in content
+
+
+def test_done_rest_with_stale_start_is_400(ui, blog):
+    item = add()
+    assert ui.get(f"/board/done/?from={item.key}", **HTMX).status_code == 400
+
+
+# --- move ---
+
+
+@pytest.fixture
+def three(blog):
+    return [add(f"Card {n}").key for n in range(3)][::-1]
+
+
+def test_move_before_anchor(ui, three):
+    first, second, third = three
+    response = ui.post(f"/items/{third}/move/", {"status": "backlog", "before": first}, **HTMX)
+    assert response.status_code == 200
+    assert keys("backlog") == [third, first, second]
+
+
+def test_move_to_end_of_other_column_returns_counts(ui, three):
+    ui.post(f"/items/{three[1]}/move/", {"status": "ready"}, **HTMX)
+    response = ui.post(f"/items/{three[0]}/move/", {"status": "ready", "before": ""}, **HTMX)
+    assert keys("ready") == [three[1], three[0]]
+    content = response.content.decode()
+    assert '<span class="count" id="count-ready" hx-swap-oob="true">2</span>' in content
+    assert '<nav id="sidebar-nav" hx-swap-oob="true">' in content
+
+
+def test_move_counts_follow_the_filter(ui, three):
+    services.update_item(three[0], waiting_for_me=True)
+    response = ui.post(f"/items/{three[0]}/move/", {"status": "ready", "waiting": "1"}, **HTMX)
+    assert 'id="count-backlog" hx-swap-oob="true">0<' in response.content.decode()
+
+
+def test_move_with_anchor_hidden_by_the_waiting_filter(ui, three):
+    first, second, third = three
+    services.update_item(third, waiting_for_me=True)
+    ui.post(f"/items/{third}/move/", {"status": "backlog", "before": second, "waiting": "1"})
+    assert keys("backlog") == [first, third, second]
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"status": "nope"},
+        {"status": "ready", "before": "BLOG-1"},
+        {"status": "backlog", "before": "X-9"},
+    ],
+)
+def test_move_rejects_bad_input(ui, three, data):
+    response = ui.post(f"/items/{three[2]}/move/", data, **HTMX)
+    assert response.status_code == 400
+    assert response.content
+
+
+def test_move_response_highlights_the_current_filter(ui, three):
+    response = ui.post(
+        f"/items/{three[0]}/move/", {"status": "ready", "project": "django-blog"}, **HTMX
+    )
+    assert '<a href="/?project=django-blog" class="side-link active">' in response.content.decode()
+
+
+def test_move_unknown_item_and_get(ui, blog):
+    assert ui.post("/items/NOPE-1/move/", {"status": "ready"}, **HTMX).status_code == 404
+    item = add()
+    assert ui.get(f"/items/{item.key}/move/").status_code == 405
+
+
+# --- detail ---
+
+
+def test_detail_shows_summary_and_notes(ui, blog):
+    item = add(summary="Line one\nLine two")
+    services.add_note(item.key, "From Claude", author=Author.CLAUDE)
+    content = ui.get(f"/items/{item.key.lower()}/").content.decode()
+    assert "Line one<br>Line two" in content
+    assert "From Claude" in content
+
+
+def test_detail_unknown_item_is_404(ui, blog):
+    assert ui.get("/items/NOPE-1/").status_code == 404
+
+
+def edit(item, **changes):
+    """POST data as the browser sends it, with the hidden initial values of the form."""
+    data = {"title": item.title, "summary": item.summary, "status": item.status}
+    data["priority"] = "" if item.priority is None else str(item.priority)
+    initial = {f"initial-{name}": value for name, value in data.items()}
+    if item.waiting_for_me:
+        data["waiting_for_me"] = initial["initial-waiting_for_me"] = "on"
+    return {**initial, **data, **changes}
+
+
+def test_edit_updates_fields(ui, blog):
+    item = add()
+    response = ui.post(
+        f"/items/{item.key}/",
+        edit(item, title="New", status="review", priority="1", waiting_for_me="on"),
+    )
+    assert response.status_code == 302
+    item.refresh_from_db()
+    assert (item.title, item.status, item.priority, item.waiting_for_me) == (
+        "New",
+        "review",
+        1,
+        True,
+    )
+
+
+@pytest.mark.parametrize("changes", [{"title": " "}, {"priority": "abc"}, {"priority": "5"}])
+def test_edit_rejects_bad_input(ui, blog, changes):
+    item = add()
+    response = ui.post(f"/items/{item.key}/", edit(item, **changes))
+    assert response.status_code == 400
+    assert 'class="error"' in response.content.decode()
+    item.refresh_from_db()
+    assert item.title == "Something"
+
+
+def test_edit_keeps_changes_made_meanwhile(ui, blog):
+    item = add()
+    stale = edit(item, title="Renamed")
+    services.update_item(item.key, status="running", waiting_for_me=True, summary="By Claude")
+    assert ui.post(f"/items/{item.key}/", stale).status_code == 302
+    item.refresh_from_db()
+    assert (item.title, item.status, item.waiting_for_me, item.summary) == (
+        "Renamed",
+        "running",
+        True,
+        "By Claude",
+    )
+
+
+def test_edit_without_changes_does_not_touch_the_item(ui, blog):
+    item = add()
+    before = item.updated_at
+    assert ui.post(f"/items/{item.key}/", edit(item)).status_code == 302
+    item.refresh_from_db()
+    assert item.updated_at == before
+
+
+def test_edit_form_renders_hidden_initial_values(ui, blog):
+    item = add()
+    content = ui.get(f"/items/{item.key}/").content.decode()
+    assert 'name="initial-title" value="Something"' in content
+
+
+def test_add_note_as_me(ui, blog):
+    item = add()
+    response = ui.post(f"/items/{item.key}/notes/", {"text": "Mine"})
+    assert response["Location"] == f"/items/{item.key}/#notes"
+    note = item.notes.get()
+    assert (note.text, note.author) == ("Mine", Author.ME)
+
+
+def test_add_empty_note_is_400(ui, blog):
+    item = add()
+    assert ui.post(f"/items/{item.key}/notes/", {"text": "  "}).status_code == 400
+    assert not item.notes.exists()
+
+
+# --- create ---
+
+
+def create(**changes):
+    return {"project": "django-blog", "title": "Fresh", "type": "bug", "priority": "", **changes}
+
+
+def test_create_item_from_ui(ui, blog):
+    response = ui.post("/items/new/", create(next="/?project=django-blog"))
+    assert response["Location"] == "/?project=django-blog"
+    item = Item.objects.get(title="Fresh")
+    assert (item.source, item.status, item.type) == (Source.UI, Status.BACKLOG, "bug")
+
+
+def test_create_ignores_foreign_next(ui, blog):
+    response = ui.post("/items/new/", create(next="https://evil.com/"))
+    assert response["Location"] == reverse("board")
+
+
+def test_create_form_preselects_project(ui, blog):
+    content = ui.get("/items/new/?project=django-blog").content.decode()
+    assert '<option value="django-blog" selected>' in content
+
+
+@pytest.mark.parametrize("changes", [{"title": ""}, {"project": "old"}, {"type": "x"}])
+def test_create_rejects_bad_input(ui, blog, changes):
+    services.create_project("Old")
+    Project.objects.filter(slug="old").update(archived=True)
+    assert ui.post("/items/new/", create(**changes)).status_code == 400
+    assert not Item.objects.exists()
+
+
+def test_create_without_projects_shows_hint(ui):
+    assert "No projects yet" in ui.get("/items/new/").content.decode()

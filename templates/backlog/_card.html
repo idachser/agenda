@@ -1,0 +1,13 @@
+<div class="card" data-key="{{ item.key }}" style="--project: {{ item.project.color }}">
+  <div class="card-meta">
+    <svg class="type-icon type-{{ item.type }}" role="img" aria-label="{{ item.get_type_display }}"><title>{{ item.get_type_display }}</title><use href="#icon-{{ item.type }}"/></svg>
+    <span class="key">{{ item.key }}</span>
+    {% if item.priority %}<span class="priority priority-{{ item.priority }}" title="Priority: {{ item.get_priority_display }}">P{{ item.priority }}</span>{% endif %}
+  </div>
+  <a class="card-title" href="{% url 'item_detail' item.key %}" draggable="false">{{ item.title }}</a>
+  <div class="card-foot">
+    {% if item.waiting_for_me %}<span class="badge waiting">waiting</span>{% endif %}
+    {% if not current_project %}<span class="project-name">{{ item.project.name }}</span>{% endif %}
+    {% if item.source != "ui" %}<span class="source">{{ item.get_source_display }}</span>{% endif %}
+  </div>
+</div>

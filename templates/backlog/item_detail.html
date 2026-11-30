@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+{% block title %}{{ item.key }} {{ item.title }} · Agenda{% endblock %}
+{% block body %}
+<main class="page" style="--project: {{ item.project.color }}">
+  <p><a href="{% url 'board' %}?project={{ item.project.slug|urlencode }}">← {{ item.project.name }}</a></p>
+  <header class="item-head">
+    <span class="key">{{ item.key }}</span>
+    <svg class="type-icon type-{{ item.type }}" role="img" aria-label="{{ item.get_type_display }}"><title>{{ item.get_type_display }}</title><use href="#icon-{{ item.type }}"/></svg>
+    <span>{{ item.get_type_display }}</span>
+    <h1>{{ item.title }}</h1>
+  </header>
+  <dl class="facts">
+    <dt>Source</dt><dd>{{ item.get_source_display }}{% if item.source_ref %} · {{ item.source_ref }}{% endif %}</dd>
+    <dt>Created</dt><dd>{{ item.created_at|date:"Y-m-d H:i" }}</dd>
+    <dt>Updated</dt><dd>{{ item.updated_at|date:"Y-m-d H:i" }}</dd>
+    {% if item.done_at %}<dt>Done</dt><dd>{{ item.done_at|date:"Y-m-d H:i" }}</dd>{% endif %}
+  </dl>
+
+  {% if item.summary %}<section class="summary">{{ item.summary|linebreaksbr }}</section>{% endif %}
+
+  <details class="edit"{% if form.errors %} open{% endif %}>
+    <summary>Edit</summary>
+    <form method="post" class="stack">
+      {% csrf_token %}
+      {% if form.non_field_errors %}<div class="error">{{ form.non_field_errors|join:" " }}</div>{% endif %}
+      {% include "backlog/_field.html" with field=form.title %}
+      {% include "backlog/_field.html" with field=form.summary %}
+      <div class="row">
+        {% include "backlog/_field.html" with field=form.status %}
+        {% include "backlog/_field.html" with field=form.priority %}
+      </div>
+      <label class="check">{{ form.waiting_for_me }} {{ form.waiting_for_me.label }}</label>
+      <button class="button primary" type="submit">Save</button>
+    </form>
+  </details>
+
+  <section id="notes" class="notes">
+    <h2>Notes</h2>
+    {% for note in item.notes.all %}
+      <article class="note note-{{ note.author }}">
+        <header><strong>{{ note.get_author_display }}</strong> <time datetime="{{ note.created_at|date:'c' }}">{{ note.created_at|date:"Y-m-d H:i" }}</time></header>
+        <div>{{ note.text|linebreaksbr }}</div>
+      </article>
+    {% empty %}
+      <p class="muted">No notes yet.</p>
+    {% endfor %}
+    <form method="post" action="{% url 'note_create' item.key %}" class="stack">
+      {% csrf_token %}
+      {% include "backlog/_field.html" with field=note_form.text %}
+      <button class="button" type="submit">Add note</button>
+    </form>
+  </section>
+</main>
+{% endblock %}

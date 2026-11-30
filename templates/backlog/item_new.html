@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block title %}New item · Agenda{% endblock %}
+{% block body %}
+<main class="page narrow">
+  <p><a href="{{ next }}">← Board</a></p>
+  <h1>New item</h1>
+  {% if projects %}
+    <form method="post" class="stack">
+      {% csrf_token %}
+      <input type="hidden" name="next" value="{{ next }}">
+      {% if form.non_field_errors %}<div class="error">{{ form.non_field_errors|join:" " }}</div>{% endif %}
+      {% include "backlog/_field.html" with field=form.project %}
+      {% include "backlog/_field.html" with field=form.title %}
+      <div class="row">
+        {% include "backlog/_field.html" with field=form.type %}
+        {% include "backlog/_field.html" with field=form.priority %}
+      </div>
+      {% include "backlog/_field.html" with field=form.summary %}
+      <button class="button primary" type="submit">Add to backlog</button>
+    </form>
+  {% else %}
+    <p class="muted">No projects yet. Create one in the <a href="{% url 'admin:backlog_project_add' %}">admin</a> or via MCP.</p>
+  {% endif %}
+</main>
+{% endblock %}

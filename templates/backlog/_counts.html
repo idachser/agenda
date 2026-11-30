@@ -1,0 +1,2 @@
+{% for status, count in counts.items %}<span class="count" id="count-{{ status }}" hx-swap-oob="true">{{ count }}</span>
+{% endfor %}{% include "backlog/_sidebar_nav.html" with oob=True %}
