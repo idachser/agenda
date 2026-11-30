@@ -43,6 +43,15 @@ def test_database_url_options_override_sqlite_defaults():
     assert options["transaction_mode"] == "IMMEDIATE"
 
 
+def test_sqlite_uses_wal_unless_the_url_overrides_it():
+    options = load_settings().DATABASES["default"]["OPTIONS"]
+    assert "journal_mode=WAL" in options["init_command"]
+    settings = load_settings(
+        AGENDA_DATABASE_URL="sqlite:////tmp/agenda-test.db?init_command=PRAGMA+foreign_keys%3DON"
+    )
+    assert settings.DATABASES["default"]["OPTIONS"]["init_command"] == "PRAGMA foreign_keys=ON"
+
+
 @pytest.mark.parametrize(
     ("env", "serve_static"),
     [
