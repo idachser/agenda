@@ -64,12 +64,14 @@ TEMPLATES = [
 
 # In production the database must live in a data directory outside the code checkout,
 # so the in-repo SQLite default is only offered in DEBUG.
-if DEBUG and not env.str("DATABASE_URL", default=""):
+if database_url := env.str("DATABASE_URL", default="").strip():
+    DATABASES = {"default": env.db_url_config(database_url)}
+elif DEBUG:
     DATABASES = {
         "default": {"ENGINE": "django.db.backends.sqlite3", "NAME": BASE_DIR / "db.sqlite3"}
     }
 else:
-    DATABASES = {"default": env.db("DATABASE_URL")}
+    raise ImproperlyConfigured(f"Set {ENV_PREFIX}DATABASE_URL to a non-empty value")
 
 # Admin and MCP write concurrently. A DEFERRED transaction that has already read fails
 # with "database is locked" as soon as another writer holds the lock; IMMEDIATE takes
