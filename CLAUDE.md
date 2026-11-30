@@ -21,7 +21,7 @@ uv project, Python 3.13, Django 6.1. Settings read env vars, all prefixed `AGEND
 - `uv run pytest` — all tests (uses `config.test_settings`, no env file needed); single test: `uv run pytest backlog/tests/test_smoke.py::test_admin_login_page_renders`
 - `uv run ruff check` / `uv run ruff format`
 - `DJANGO_SETTINGS_MODULE=config.test_settings uv run manage.py check` — check without an env file
-- `uv run uvicorn config.asgi:application` — run UI and `/mcp` (`runserver` serves only Django, without `/mcp`)
+- `uv run uvicorn config.asgi:application` — run UI and `/mcp` (`runserver` serves only Django, without `/mcp`; static files only with `AGENDA_DEBUG=True`; templates are cached, so restart after editing them)
 - `uv run manage.py create_token <name>` — create a Bearer token for `/mcp` (printed once; revoke by deleting it in admin)
 
 ## Architecture (decided)
@@ -31,4 +31,5 @@ uv project, Python 3.13, Django 6.1. Settings read env vars, all prefixed `AGEND
 - **Item keys** (`BLOG-12`) are allocated atomically from `Project.next_number`; `Project.key_prefix` is auto-derived from the last slug segment (letters only, uppercase, ≤6 chars, digit suffix on collision) and editable only while the project has no items.
 - **Auth:** UI uses Django auth (single user). `/mcp` is never unauthenticated: hashed Bearer tokens (`ApiToken`, SHA-256 of an `agd_` token, checked by `ApiTokenVerifier` through the SDK's own `token_verifier`/`AuthSettings`, which answers 401 before the Host/Origin check) for Claude Code; OAuth (Django as authorization server via django-oauth-toolkit, MCP as resource server) for the claude.ai connector — the last step.
 - **MCP tool design:** descriptions drive when Claude calls a tool, so write them carefully; `add_item` must tell Claude to call `search_items` first; responses stay compact (key, title, status), full detail only via `get_item`.
+- **Kanban UI:** Django templates, htmx and SortableJS vendored in `static/vendor/` (versions in its README, no CDN). htmx only for drag & drop (`POST /items/<key>/move/` with the anchor `before`, answered by OOB counters and sidebar) and Done's "show more"; item edit, notes and create are plain forms with POST → redirect. Views use the local `login_required` in `backlog/views.py`, which answers HTMX requests with 401 + `HX-Redirect`. The edit form posts hidden initial values and saves only changed fields, so it never reverts what Claude changed meanwhile.
 - **Deployment:** Debian server, uvicorn under systemd behind existing nginx with HTTPS; nginx must disable buffering for `/mcp`. SQLite in WAL mode.
