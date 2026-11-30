@@ -159,13 +159,14 @@ def test_wildcard_allowed_host_is_rejected(settings, host):
         build_application()
 
 
-def test_static_files_are_served_only_in_debug(settings):
+def test_static_files_are_served_only_when_enabled(settings):
     path = "/static/vendor/htmx-2.0.4.min.js"
-    settings.DEBUG = True
+    settings.DEBUG = False
+    settings.SERVE_STATIC = True
     with TestClient(build_application()) as client:
         response = client.get(path)
     assert response.status_code == 200
     assert "htmx" in response.text[:100]
-    settings.DEBUG = False
+    settings.SERVE_STATIC = False
     with TestClient(build_application()) as client:
         assert client.get(path).status_code == 404

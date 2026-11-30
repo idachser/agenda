@@ -102,6 +102,8 @@ LOGOUT_REDIRECT_URL = "login"
 STATIC_URL = "static/"
 STATIC_ROOT = env.path("STATIC_ROOT", default=BASE_DIR / "staticfiles")
 STATICFILES_DIRS = [BASE_DIR / "static"]
+# The local install has no nginx in front, so uvicorn serves static files itself.
+SERVE_STATIC = env.bool("SERVE_STATIC", default=DEBUG)
 
 MAILERS = {
     "default": {

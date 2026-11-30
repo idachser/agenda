@@ -43,6 +43,19 @@ def test_database_url_options_override_sqlite_defaults():
     assert options["transaction_mode"] == "IMMEDIATE"
 
 
+@pytest.mark.parametrize(
+    ("env", "serve_static"),
+    [
+        ({"AGENDA_DEBUG": "True"}, True),
+        ({"AGENDA_DEBUG": "False"}, False),
+        ({"AGENDA_DEBUG": "False", "AGENDA_SERVE_STATIC": "True"}, True),
+        ({"AGENDA_DEBUG": "True", "AGENDA_SERVE_STATIC": "False"}, False),
+    ],
+)
+def test_serve_static_follows_debug_by_default(env, serve_static):
+    assert load_settings(**env).SERVE_STATIC is serve_static
+
+
 @pytest.mark.parametrize("database_url", [None, "", "  "])
 def test_production_requires_a_database_url(database_url):
     with pytest.raises(ImproperlyConfigured, match="AGENDA_DATABASE_URL"):
