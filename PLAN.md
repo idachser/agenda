@@ -434,16 +434,73 @@
 
 **Критика (агент на Sonnet вместо Codex, у которого лимит) учтена:** свежий модуль вместо `reload`; `read_env` не перезаписывает заданные переменные и пишет в `os.environ` мимо monkeypatch; ключи в env-файле с префиксом `AGENDA_`; пустой `DATABASE_URL`; пробельный `SECRET_KEY`; каталог вместо файла; проверка admin по полям формы; 404 — с непустым текстом, чтобы не попасть в ветку невалидной формы.
 
-### 7. Деплой
-- systemd-юнит с uvicorn на unix-сокете или localhost-порту; env-файл вне репозитория.
-- nginx: proxy на приложение, для `/mcp` — `proxy_buffering off`, увеличенные таймауты; static через nginx (`collectstatic`).
-- HTTPS (certbot или существующий сертификат), `DEBUG=False`, `ALLOWED_HOSTS`, `CSRF_TRUSTED_ORIGINS`, secure cookies.
-- SQLite в WAL-режиме, ежедневный бэкап.
-- Почта сейчас захардкожена в консоль (`MAILERS`); если понадобится отправка (сброс пароля, письма об ошибках) — вынести backend в env.
-- Скрипт/инструкция обновления (pull, `uv sync`, migrate, collectstatic, restart).
-- **Готово, когда:** UI доступен по HTTPS с логином, Claude Code работает с публичным `/mcp` по токену.
+### 7. Установка: локально или на сервере
+- Пользователь выбирает режим: локально (`127.0.0.1`, systemd user-юнит; UI и Claude Code) или на сервере (nginx + HTTPS; нужен для чат-коннектора и шага 8).
+- **Готово, когда:** локально UI и Claude Code работают через user-юнит по `deploy/README.md`; требования к серверу описаны там же.
+- **Выкат на реальный сервер — отложен** (решение 2026-11-30). Исходный план выката:
+  - systemd-юнит с uvicorn на unix-сокете или localhost-порту; env-файл вне репозитория.
+  - nginx: proxy на приложение, для `/mcp` — `proxy_buffering off`, увеличенные таймауты; static через nginx (`collectstatic`).
+  - HTTPS (certbot или существующий сертификат), `DEBUG=False`, `ALLOWED_HOSTS`, `CSRF_TRUSTED_ORIGINS`, secure cookies.
+  - SQLite в WAL-режиме, ежедневный бэкап.
+  - Почта сейчас захардкожена в консоль (`MAILERS`); если понадобится отправка (сброс пароля, письма об ошибках) — вынести backend в env.
+  - Скрипт/инструкция обновления (pull, `uv sync`, migrate, collectstatic, restart).
+  - **Готово, когда:** UI доступен по HTTPS с логином, Claude Code работает с публичным `/mcp` по токену.
 
-### 8. OAuth для чат-коннектора
+#### Подплан шага 7
+
+**Контекст.** Деплой на конкретный сервер откладываем. Вместо этого приложение поддерживает два режима, пользователь выбирает сам:
+- **Локально** — на своей машине, `http://127.0.0.1:8765`: UI и Claude Code на этой же машине.
+- **На сервере** — за nginx с HTTPS, доступ отовсюду.
+
+Коннектор claude.ai (чат, iOS) ходит к MCP из облака Anthropic и `localhost` не видит, поэтому чат-коннектор и OAuth (шаг 8) — только серверный режим; туннели вне плана. Мешают локальному режиму сейчас две вещи: статику отдаёт только `DEBUG` (`config/asgi.py`), а режим WAL для SQLite из старого шага 7 не сделан (нужен в обоих режимах).
+
+**1. Код.**
+- `AGENDA_SERVE_STATIC` (bool, по умолчанию `= DEBUG`) в `config/settings.py`; `build_application()` в `config/asgi.py` смотрит на `settings.SERVE_STATIC` вместо `DEBUG`. `ASGIStaticFilesHandler` отдаёт файлы через finders с `insecure=True`, без `collectstatic` и без DEBUG (проверено по исходникам) — годится для локального режима, на сервере статику отдаёт nginx.
+- WAL: `"init_command": "PRAGMA journal_mode=WAL;"` (`synchronous` остаётся `FULL`: при `NORMAL` сбой питания может потерять последние записи и выдать тот же ключ повторно) в SQLite `OPTIONS` рядом с `IMMEDIATE`/`timeout` (Django ≥5.1 выполняет его на каждом соединении); OPTIONS из `DATABASE_URL` по-прежнему важнее.
+- Тесты: `test_asgi.py` — существующий тест статики переводится на `SERVE_STATIC` + случай «без DEBUG, но с флагом»; `test_settings.py` (helper `load_settings`) — флаг следует за DEBUG по умолчанию, `init_command` есть и перекрывается URL. Сам режим WAL на `:memory:` не проверить — только вручную на файле.
+
+**2. `.env.example`** — общая часть и две секции режимов. Строки режимов закомментированы, включается ровно одна (при повторе ключа `read_env` берёт первое значение, systemd — последнее); `DATABASE_URL` с плейсхолдером тоже закомментирован, чтобы забытая правка падала сразу с понятной ошибкой:
+- *Local:* `DEBUG=False`, `SERVE_STATIC=True`, `ALLOWED_HOSTS=localhost,127.0.0.1`, `DATABASE_URL=sqlite:////home/<user>/.local/share/agenda/db.sqlite3` (абсолютный путь: ни `~`, ни `%h` в env-файле не раскрываются), secure-флаги не включать — браузер не примет secure-cookie по http, и логин молча не пройдёт.
+- *Server:* домен в `ALLOWED_HOSTS` (без wildcard — `/mcp` их отвергает) и `CSRF_TRUSTED_ORIGINS=https://…`, `STATIC_ROOT`, `USE_X_FORWARDED_PROTO`, secure cookies, SSL redirect, HSTS.
+- Генерация `SECRET_KEY` одной строкой, как раньше; создавать файл с `umask 077`.
+
+**3. `deploy/`.**
+- `deploy/agenda-local.service` — systemd user-юнит: `WorkingDirectory=<путь к репозиторию>` (плейсхолдер), `Environment=AGENDA_ENV_FILE=%h/.config/agenda/.env`, `ExecStart=<repo>/.venv/bin/uvicorn config.asgi:application --host 127.0.0.1 --port 8765` (не `uv run`: у user-юнита минимальный PATH, а `uv run` при старте может полезть синхронизировать), `Restart=on-failure`, `WantedBy=default.target`.
+- `deploy/README.md`:
+  - **Выбор режима:** таблица, что где работает.
+  - **Локальная установка:** `uv sync --frozen`, env-файл, `migrate`, `createsuperuser`, `create_token`, юнит в `~/.config/systemd/user/`, `systemctl --user enable --now`, `loginctl enable-linger` (иначе юнит стартует только при входе в систему), `claude mcp add --transport http --scope user agenda http://127.0.0.1:8765/mcp --header "Authorization: Bearer …"`.
+  - **Обновление:** `git pull && uv sync --frozen && migrate && systemctl --user restart`.
+  - **Бэкап:** онлайн-бэкап через модуль `sqlite3` Python (CLI может не стоять), источник read-only, чтобы опечатка в пути не дала пустой бэкап; при WAL `cp` небезопасен.
+  - **Сервер:** короткий раздел ключевых требований без шаблонов. Что в нём:
+    - отдельный пользователь, uvicorn на unix-сокете (`--uds`, `RuntimeDirectory`, доступ группы nginx);
+    - для `/mcp` — `proxy_buffering off` и длинные таймауты;
+    - `X-Forwarded-Proto`;
+    - `collectstatic` + `location /static/`;
+    - `check --deploy`.
+  - Полные шаблоны (системный юнит, nginx, update/backup-таймер) — когда дойдём до реального сервера.
+- Строка в CLAUDE.md про два режима и `deploy/README.md`; в `PLAN.md` шаг 7 переименовать в «Установка: локально или на сервере» с этим подпланом, выкат на реальный сервер — отдельным пунктом шага 7 на потом; шаг 8 пометить «только сервер».
+
+**Не делаем:** Docker, launchd/Windows (одна строка «запусти uvicorn вручную»), туннели, скрипт-мастер установки, шаблоны для сервера и выкат.
+
+**Проверка:** `uv run pytest`, `ruff check`, `ruff format --check`. Ручная проверка в изолированном окружении:
+- env-файл и каталог данных — в scratchpad; uvicorn поднимаю на свободном порту с этим env, `DEBUG=False`;
+- UI: логин и CSS (статика без DEBUG);
+- `/mcp` с токеном: `list_projects`;
+- в файловой БД `PRAGMA journal_mode` = `wal`;
+- `systemd-analyze --user verify` для юнита.
+
+Реально установить юнит в свою систему — твой шаг по README.
+
+**Коммиты:**
+1. Подплан в `PLAN.md`.
+2. `SERVE_STATIC` + тесты.
+3. WAL + тесты.
+4. `.env.example` с секциями Local/Server.
+5. `deploy/` + README + строка в CLAUDE.md.
+
+**Критика (агент на Sonnet вместо Codex, у которого лимит) учтена:** `init_command` и `ASGIStaticFilesHandler` без DEBUG проверены по исходникам; абсолютный путь к БД в env-файле; `mkdir` каталога данных; `.venv/bin/uvicorn` вместо `uv run` и `WorkingDirectory`; `enable-linger`; секция обновления; бэкап через `.backup`; secure-флаги локально выключены; серверные шаблоны урезаны до раздела в README — без сервера их не проверить.
+
+### 8. OAuth для чат-коннектора (только серверный режим)
 - Сначала свериться с актуальной документацией claude.ai Custom Connectors и MCP Auth: нужна ли Dynamic Client Registration или достаточно вручную заданных client_id/secret.
 - Django — authorization server: `django-oauth-toolkit` (authorization code + PKCE), `/.well-known/oauth-authorization-server`, при необходимости — эндпоинт DCR.
 - MCP — resource server: `/.well-known/oauth-protected-resource`, `WWW-Authenticate` в 401, проверка OAuth-токена наряду с Bearer-токенами из шага 4.
