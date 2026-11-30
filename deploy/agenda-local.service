@@ -1,0 +1,15 @@
+# systemd user unit for the local install, see deploy/README.md.
+# Replace /path/to/agenda with the absolute path of the checkout.
+[Unit]
+Description=Agenda backlog (UI and MCP on 127.0.0.1:8765)
+
+[Service]
+WorkingDirectory=/path/to/agenda
+Environment=AGENDA_ENV_FILE=%h/.config/agenda/.env
+# The venv's uvicorn, not `uv run`: a user unit has a minimal PATH, and `uv run` may try
+# to sync the environment at boot.
+ExecStart=/path/to/agenda/.venv/bin/uvicorn config.asgi:application --host 127.0.0.1 --port 8765
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
