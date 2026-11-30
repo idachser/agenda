@@ -68,6 +68,12 @@ def test_create_project_rejects_taken_slug(blog):
         services.create_project("Django Blog")
 
 
+def test_create_project_says_when_the_taken_slug_is_archived(blog):
+    Project.objects.filter(pk=blog.pk).update(archived=True)
+    with pytest.raises(InvalidInput, match=r"already exists \(archived\)"):
+        services.create_project("Django Blog")
+
+
 def test_create_project_integrity_error_is_conflict(monkeypatch):
     def fail(*args, **kwargs):
         raise IntegrityError("UNIQUE constraint failed")

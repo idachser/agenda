@@ -236,8 +236,10 @@ def create_project(name, description="", slug=None, color=None):
             raise InvalidInput(f"Cannot derive a slug from name {name!r}; pass a slug explicitly.")
     else:
         slug = _text(slug, "slug", required=True).lower()
-    if Project.objects.filter(slug__iexact=slug).exists():
-        raise InvalidInput(f"Project {slug!r} already exists.")
+    taken = Project.objects.filter(slug__iexact=slug).first()
+    if taken is not None:
+        where = " (archived)" if taken.archived else ""
+        raise InvalidInput(f"Project {slug!r} already exists{where}.")
     project = Project(name=name, slug=slug, description=description)
     if color is not None:
         project.color = _text(color, "color", required=True)

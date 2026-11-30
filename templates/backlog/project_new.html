@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}New project · Agenda{% endblock %}
+{% block body %}
+<main class="page narrow">
+  <p><a href="{% url 'board' %}">← Board</a></p>
+  <h1>New project</h1>
+  <form method="post" class="stack">
+    {% csrf_token %}
+    {% if form.non_field_errors %}<div class="error">{{ form.non_field_errors|join:" " }}</div>{% endif %}
+    {% include "backlog/_field.html" with field=form.name %}
+    {% include "backlog/_field.html" with field=form.slug %}
+    {% include "backlog/_field.html" with field=form.description %}
+    {% include "backlog/_field.html" with field=form.color %}
+    <button class="button primary" type="submit">Create project</button>
+  </form>
+</main>
+{% endblock %}

@@ -2,7 +2,7 @@
 
 from django import forms
 
-from backlog.models import ItemType, Priority, Status
+from backlog.models import ItemType, Priority, Project, Status
 
 PRIORITY_CHOICES = [("", "—"), *Priority.choices]
 
@@ -42,6 +42,19 @@ class ItemCreateForm(forms.Form):
     def __init__(self, *args, projects, **kwargs):
         super().__init__(*args, **kwargs)
         self.fields["project"].choices = [(p.slug, p.name) for p in projects]
+
+
+class ProjectCreateForm(forms.Form):
+    name = forms.CharField(required=False)
+    slug = forms.CharField(
+        required=False,
+        help_text="Leave empty to derive it from the name (needs Latin letters).",
+    )
+    description = forms.CharField(required=False, widget=forms.Textarea(attrs={"rows": 4}))
+    color = forms.CharField(
+        initial=Project._meta.get_field("color").default,
+        widget=forms.TextInput(attrs={"type": "color"}),
+    )
 
 
 class NoteForm(forms.Form):

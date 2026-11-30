@@ -19,7 +19,7 @@
       <button class="button primary" type="submit">Add to backlog</button>
     </form>
   {% else %}
-    <p class="muted">No projects yet. Create one in the <a href="{% url 'admin:backlog_project_add' %}">admin</a> or via MCP.</p>
+    <p class="muted">No projects yet. <a href="{% url 'project_create' %}">Create one</a> here or via MCP.</p>
   {% endif %}
 </main>
 {% endblock %}

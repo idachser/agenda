@@ -41,7 +41,15 @@ def keys(status):
 
 
 @pytest.mark.parametrize(
-    "url", ["/", "/board/done/", "/items/new/", "/items/BLOG-1/", "/items/BLOG-1/notes/"]
+    "url",
+    [
+        "/",
+        "/board/done/",
+        "/items/new/",
+        "/items/BLOG-1/",
+        "/items/BLOG-1/notes/",
+        "/projects/new/",
+    ],
 )
 def test_pages_require_login(client, url):
     response = client.get(url)
@@ -163,7 +171,7 @@ def test_done_rest_applies_the_filters(ui, blog):
 def test_archived_project_board_has_no_add_link(ui, blog):
     Project.objects.filter(pk=blog.pk).update(archived=True)
     content = ui.get("/?project=django-blog").content.decode()
-    assert 'class="add"' not in content
+    assert 'title="New item"' not in content
     assert "/items/new/?project=" not in content
 
 
@@ -363,3 +371,64 @@ def test_create_rejects_bad_input(ui, blog, changes):
 
 def test_create_without_projects_shows_hint(ui):
     assert "No projects yet" in ui.get("/items/new/").content.decode()
+
+
+# --- projects ---
+
+
+def new_project(**changes):
+    return {"name": "Home Lab", "slug": "", "description": "", "color": "#336699", **changes}
+
+
+def test_project_form_renders(ui):
+    response = ui.get("/projects/new/")
+    assert response.status_code == 200
+    assert 'type="color"' in response.content.decode()
+
+
+def test_create_project_from_ui(ui):
+    response = ui.post("/projects/new/", new_project(description="Servers"))
+    assert response["Location"] == "/?project=home-lab"
+    project = Project.objects.get()
+    assert (project.slug, project.key_prefix, project.color, project.description) == (
+        "home-lab",
+        "LAB",
+        "#336699",
+        "Servers",
+    )
+
+
+def test_cyrillic_name_needs_a_slug(ui):
+    response = ui.post("/projects/new/", new_project(name="Дача"))
+    assert response.status_code == 400
+    assert "pass a slug explicitly" in response.content.decode()
+    response = ui.post("/projects/new/", new_project(name="Дача", slug="Dacha"))
+    assert response["Location"] == "/?project=dacha"
+    assert Project.objects.get().name == "Дача"
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"name": ""},
+        {"name": "x" * 101},
+        {"slug": "дача"},
+        {"color": "red"},
+        {"slug": "django-blog"},
+    ],
+)
+def test_create_project_rejects_bad_input(ui, blog, changes):
+    assert ui.post("/projects/new/", new_project(**changes)).status_code == 400
+    assert Project.objects.count() == 1
+
+
+def test_create_project_reports_an_archived_slug(ui, blog):
+    Project.objects.filter(pk=blog.pk).update(archived=True)
+    response = ui.post("/projects/new/", new_project(slug="django-blog"))
+    assert "already exists (archived)" in response.content.decode()
+
+
+def test_new_project_links(ui):
+    assert 'href="/projects/new/"' in ui.get("/items/new/").content.decode()
+    services.create_project("Shop")
+    assert 'href="/projects/new/" title="New project"' in ui.get("/").content.decode()

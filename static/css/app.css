@@ -61,7 +61,11 @@ h2 { font-size: 1rem; margin: 0; }
 .sidebar { flex: 0 0 200px; padding: 1rem; position: sticky; top: 0; }
 .sidebar > summary { display: none; }
 .sidebar nav { display: flex; flex-direction: column; gap: .15rem; }
-.side-heading { font-size: .75rem; text-transform: uppercase; color: var(--muted); margin: 1rem 0 .25rem; }
+.side-heading-row { display: flex; align-items: center; margin: 1rem 0 .25rem; padding: 0 .5rem; }
+.side-heading { font-size: .75rem; text-transform: uppercase; color: var(--muted); }
+.add-project { margin-left: auto; padding: .25rem .5rem; font-size: 1.1rem; line-height: 1; text-decoration: none; }
+.help { font-size: .8rem; }
+input[type="color"] { width: 4rem; height: 2.25rem; padding: .15rem; }
 .side-link {
   display: flex; align-items: center; gap: .5rem; padding: .35rem .5rem;
   border-radius: 6px; color: var(--text); text-decoration: none;

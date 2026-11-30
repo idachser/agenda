@@ -12,7 +12,7 @@ from django.utils.http import url_has_allowed_host_and_scheme, urlencode
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
 from backlog import services
-from backlog.forms import ItemCreateForm, ItemEditForm, NoteForm
+from backlog.forms import ItemCreateForm, ItemEditForm, NoteForm, ProjectCreateForm
 from backlog.models import Author, Source
 
 
@@ -215,3 +215,28 @@ def item_create(request):
         {"form": form, "projects": projects, "next": next_url},
         status=status,
     )
+
+
+@login_required
+@require_http_methods(["GET", "POST"])
+def project_create(request):
+    status = 200
+    if request.method == "POST":
+        form = ProjectCreateForm(request.POST)
+        if form.is_valid():
+            data = form.cleaned_data
+            try:
+                project = services.create_project(
+                    data["name"],
+                    data["description"],
+                    slug=data["slug"] or None,
+                    color=data["color"],
+                )
+            except services.ServiceError as exc:
+                form.add_error(None, str(exc))
+            else:
+                return redirect(f"{reverse('board')}?{urlencode({'project': project.slug})}")
+        status = 400
+    else:
+        form = ProjectCreateForm()
+    return render(request, "backlog/project_new.html", {"form": form}, status=status)
