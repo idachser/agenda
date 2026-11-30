@@ -405,6 +405,35 @@
 - Модели, сервисы, MCP-тулы (in-memory клиент), auth MCP (401 без токена), основные view (логин обязателен, move).
 - **Готово, когда:** `uv run pytest` и `uv run ruff check` зелёные.
 
+#### Подплан шага 6
+
+**Контекст.** Всё, что перечислено в шаге 6, уже написано по ходу шагов 1–5: 216 тестов, `pytest` и `ruff` зелёные, покрытие `backlog` + `config` — 99% (замер `uv run --with pytest-cov`, в зависимости не добавляем). Модели, сервисы, MCP-тулы через in-memory `Client`, 401 без токена (`test_asgi.py`), view с логином и move — есть. Шаг сводится к закрытию реальных пробелов, в первую очередь продовых веток `config/settings.py` перед деплоем (шаг 7).
+
+**1. Правка в `config/settings.py`.** Пустой `AGENDA_DATABASE_URL` при `DEBUG=False` сейчас даёт `DATABASES = {"default": {}}` (django-environ только warning'ует) — приложение стартует и падает на первом запросе к БД. Считать пустое значение отсутствующим: читать `env.str("DATABASE_URL", default="").strip()` один раз; без него в проде — `ImproperlyConfigured("Set AGENDA_DATABASE_URL …")`, как для `SECRET_KEY`.
+
+**2. Тесты настроек (`backlog/tests/test_settings.py`).**
+- Helper `load_settings(**env)`: подменяет окружение через `mock.patch.dict(os.environ, …, clear=True)` — все `AGENDA_` из теста, ничего из оболочки; `None` удаляет переменную; `read_env` пишет в `os.environ`, и это тоже откатывается — и исполняет `config/settings.py` как **свежий модуль** (`importlib.util.spec_from_file_location` + `exec_module`, без регистрации в `sys.modules`). `importlib.reload` не годится: он не удаляет атрибуты, которые новый прогон не задал (`SECURE_PROXY_SSL_HEADER` остался бы), и после исключения оставляет модуль полуинициализированным. Существующий reload-тест переводится на helper. `django.conf.settings` собран из `config.test_settings` и не затрагивается.
+- `AGENDA_ENV_FILE` на несуществующий файл и на каталог → `ImproperlyConfigured` с путём.
+- `AGENDA_ENV_FILE` на файл во `tmp_path` → читается переменная, которой нет в окружении (`AGENDA_TIME_ZONE` → `TIME_ZONE`); уже заданная в окружении переменная побеждает файл.
+- `AGENDA_SECRET_KEY` пустой и из пробелов → `ImproperlyConfigured`.
+- `DEBUG=False` без `DATABASE_URL` и с пустым → `ImproperlyConfigured`; `DEBUG=True` без него → `BASE_DIR / "db.sqlite3"` с `IMMEDIATE`/20.
+- `AGENDA_USE_X_FORWARDED_PROTO=True` → `SECURE_PROXY_SSL_HEADER`; по умолчанию атрибута нет.
+
+**3. Мелкие ветки.**
+- `test_admin.py`: у существующей записи `project` нет среди полей формы (`response.context["adminform"].form.fields`), на странице добавления — есть.
+- `test_views.py`: непустая заметка к несуществующему ключу (в т.ч. в нижнем регистре) → 404.
+
+**Не делаем:** тесты ради 100% (`__repr__`/`__str__`, защитные ветки `_text`/`_mutation`), pytest-cov в зависимостях, браузерные e2e-тесты.
+
+**Проверка:** `uv run pytest`, `ruff check`, `ruff format --check`; `test_settings.py` отдельно, первым и последним в прогоне; повторный замер покрытия — `config/settings.py` ≈100%.
+
+**Коммиты:**
+1. Подплан в `PLAN.md`.
+2. Пустой `DATABASE_URL` в проде — ошибка конфигурации + тесты настроек.
+3. Тесты admin и 404 заметки.
+
+**Критика (агент на Sonnet вместо Codex, у которого лимит) учтена:** свежий модуль вместо `reload`; `read_env` не перезаписывает заданные переменные и пишет в `os.environ` мимо monkeypatch; ключи в env-файле с префиксом `AGENDA_`; пустой `DATABASE_URL`; пробельный `SECRET_KEY`; каталог вместо файла; проверка admin по полям формы; 404 — с непустым текстом, чтобы не попасть в ветку невалидной формы.
+
 ### 7. Деплой
 - systemd-юнит с uvicorn на unix-сокете или localhost-порту; env-файл вне репозитория.
 - nginx: proxy на приложение, для `/mcp` — `proxy_buffering off`, увеличенные таймауты; static через nginx (`collectstatic`).
