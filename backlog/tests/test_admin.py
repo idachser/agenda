@@ -42,6 +42,17 @@ def test_key_prefix_readonly_once_items_exist(admin_client):
     assert b'name="key_prefix"' not in admin_client.get(url).content
 
 
+def test_item_project_readonly_once_created(admin_client):
+    project = Project.objects.create(name="Blog", slug="blog")
+    item = Item.objects.create(project=project, title="x", type="idea")
+
+    def form_fields(url):
+        return admin_client.get(url).context["adminform"].form.fields
+
+    assert "project" in form_fields("/admin/backlog/item/add/")
+    assert "project" not in form_fields(f"/admin/backlog/item/{item.pk}/change/")
+
+
 def test_api_token_admin_hides_hash_and_blocks_add(admin_client):
     token = ApiToken.objects.create(name="laptop", token_hash="f" * 64)
 

@@ -343,6 +343,11 @@ def test_add_empty_note_is_400(ui, blog):
     assert not item.notes.exists()
 
 
+@pytest.mark.parametrize("key", ["BLOG-99", "blog-99"])
+def test_add_note_to_unknown_item_is_404(ui, blog, key):
+    assert ui.post(f"/items/{key}/notes/", {"text": "Mine"}).status_code == 404
+
+
 # --- create ---
 
 
