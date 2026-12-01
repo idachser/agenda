@@ -27,20 +27,19 @@ The commands assume the checkout lives in `~/code/agenda`; adjust the paths if n
    uv sync --frozen
    ```
 
-2. Create the env file outside the repository. In it, fill in `AGENDA_SECRET_KEY` (the
+2. Create `.env` in the checkout (git ignores it). In it, fill in `AGENDA_SECRET_KEY` (the
    command to generate one is in the file), uncomment `AGENDA_DATABASE_URL` with `<user>`
    replaced by your user name, and uncomment the "local" section:
 
    ```sh
-   mkdir -p ~/.config/agenda ~/.local/share/agenda
-   (umask 077 && cp .env.example ~/.config/agenda/.env)
-   $EDITOR ~/.config/agenda/.env
+   mkdir -p ~/.local/share/agenda
+   (umask 077 && cp .env.example .env)
+   $EDITOR .env
    ```
 
 3. Create the database, your login and a token for Claude Code:
 
    ```sh
-   export AGENDA_ENV_FILE=~/.config/agenda/.env
    uv run manage.py migrate
    uv run manage.py createsuperuser
    uv run manage.py create_token laptop   # printed once
@@ -58,7 +57,7 @@ The commands assume the checkout lives in `~/code/agenda`; adjust the paths if n
    ```
 
    Without systemd (e.g. macOS), run the same command by hand:
-   `AGENDA_ENV_FILE=~/.config/agenda/.env .venv/bin/uvicorn config.asgi:application --host 127.0.0.1 --port 8765`.
+   `.venv/bin/uvicorn config.asgi:application --host 127.0.0.1 --port 8765`.
 
 5. Open <http://127.0.0.1:8765/> and log in. Connect Claude Code:
 
@@ -75,9 +74,14 @@ Logs: `journalctl --user -u agenda`.
 cd ~/code/agenda
 git pull
 uv sync --frozen
-AGENDA_ENV_FILE=~/.config/agenda/.env uv run manage.py migrate
+uv run manage.py migrate
 systemctl --user restart agenda
 ```
+
+Installs set up before the env file moved into the checkout keep it in
+`~/.config/agenda/.env`, and their unit sets `AGENDA_ENV_FILE`. Move the file to `.env` in
+the checkout and copy the unit again (step 4), or every `manage.py` command reads a
+different config than the service.
 
 ### Backup
 
@@ -99,7 +103,8 @@ PY
 
 Ready-made templates for the server come with the actual rollout. What the setup needs:
 
-- **Env file:** use the "server" section of `.env.example`.
+- **Env file:** use the "server" section of `.env.example`. Either a `.env` in the checkout,
+  mode 600 and owned by the service user, or a systemd `EnvironmentFile`.
   - `AGENDA_ALLOWED_HOSTS` holds the exact domain: `/mcp` builds its Host check from it and rejects wildcards.
   - `AGENDA_CSRF_TRUSTED_ORIGINS` is `https://<domain>`.
   - Turn on the `X-Forwarded-Proto` and secure-cookie flags.

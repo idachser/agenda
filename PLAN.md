@@ -37,7 +37,7 @@
    ```
    Каркас генерируем штатными `startproject`/`startapp` во временной папке и переносим в репозиторий нужные файлы: стандартный boilerplate сохраняется, а `wsgi.py` и `tests.py` в репозиторий не попадают. Вместо `tests.py` — пакет `backlog/tests/`.
 3. **Настройки — один `config/settings.py`, всё из env** через django-environ:
-   - Env-файл читается, только если задан `AGENDA_ENV_FILE` (локально — файл вне репозитория, например в `~/.config/agenda/`); на сервере переменные приходят из systemd `EnvironmentFile`.
+   - *(заменено 2026-12-01: `.env` в корне, см. дополнение к шагу 7)* Env-файл читается, только если задан `AGENDA_ENV_FILE` (локально — файл вне репозитория, например в `~/.config/agenda/`); на сервере переменные приходят из systemd `EnvironmentFile`.
    - `SECRET_KEY` обязателен (нет значения → ошибка при старте), `DEBUG` по умолчанию `False`, `ALLOWED_HOSTS`, `CSRF_TRUSTED_ORIGINS` — списки из env.
    - `DATABASE_URL`: по умолчанию `sqlite:///<BASE_DIR>/db.sqlite3` только при `DEBUG=True`; иначе обязателен (в продакшне база лежит в каталоге данных, например `/var/lib/agenda/`, а не рядом с кодом).
    - Security-настройки не завязаны на `DEBUG`: `SECURE_PROXY_SSL_HEADER`, secure cookies, HSTS — отдельные env-переменные, по умолчанию выключены; значения для продакшна выставим в шаге 7.
@@ -52,7 +52,7 @@
 6. **Обновить `CLAUDE.md`** (раздел Commands — фактические команды).
 
 **Проверка (агент):** `DJANGO_SETTINGS_MODULE=config.test_settings uv run manage.py check`, `uv run pytest`, `uv run ruff check`, `uv run ruff format --check`.
-**Проверка (пользователь, вручную):** создать env-файл по `.env.example` и запустить `AGENDA_ENV_FILE=<путь> uv run manage.py runserver`.
+**Проверка (пользователь, вручную):** *(заменено 2026-12-01: `.env` в корне)* создать env-файл по `.env.example` и запустить `AGENDA_ENV_FILE=<путь> uv run manage.py runserver`.
 
 **Коммиты:** (1) uv-проект и зависимости; (2) Django-проект, app `backlog`, настройки из env, `.env.example`, `.gitignore`; (3) ruff/pytest-конфиг и smoke-тест; (4) обновление `CLAUDE.md`.
 
@@ -263,7 +263,7 @@
 
 **Проверка (агент):** `uv run pytest`, `uv run ruff check`, `uv run ruff format --check`, `makemigrations --check`.
 
-**Проверка (пользователь, вручную; `AGENDA_ENV_FILE` указывает на ваш env-файл):**
+**Проверка (пользователь, вручную; `AGENDA_ENV_FILE` указывает на ваш env-файл — заменено 2026-12-01: `.env` в корне):**
 1. `uv run manage.py migrate`, затем `uv run manage.py create_token laptop` — сохранить напечатанный токен.
 2. `uv run uvicorn config.asgi:application` — `AGENDA_DEBUG=True` для `/mcp` больше не нужен.
 3. Inspector без заголовка → 401; с заголовком `Authorization: Bearer <token>` — тулы работают.
@@ -465,7 +465,7 @@
 - Генерация `SECRET_KEY` одной строкой, как раньше; создавать файл с `umask 077`.
 
 **3. `deploy/`.**
-- `deploy/agenda-local.service` — systemd user-юнит: `WorkingDirectory=<путь к репозиторию>` (плейсхолдер), `Environment=AGENDA_ENV_FILE=%h/.config/agenda/.env`, `ExecStart=<repo>/.venv/bin/uvicorn config.asgi:application --host 127.0.0.1 --port 8765` (не `uv run`: у user-юнита минимальный PATH, а `uv run` при старте может полезть синхронизировать), `Restart=on-failure`, `WantedBy=default.target`.
+- `deploy/agenda-local.service` — *(переменная окружения убрана 2026-12-01: `.env` в корне)* systemd user-юнит: `WorkingDirectory=<путь к репозиторию>` (плейсхолдер), `Environment=AGENDA_ENV_FILE=%h/.config/agenda/.env`, `ExecStart=<repo>/.venv/bin/uvicorn config.asgi:application --host 127.0.0.1 --port 8765` (не `uv run`: у user-юнита минимальный PATH, а `uv run` при старте может полезть синхронизировать), `Restart=on-failure`, `WantedBy=default.target`.
 - `deploy/README.md`:
   - **Выбор режима:** таблица, что где работает.
   - **Локальная установка:** `uv sync --frozen`, env-файл, `migrate`, `createsuperuser`, `create_token`, юнит в `~/.config/systemd/user/`, `systemctl --user enable --now`, `loginctl enable-linger` (иначе юнит стартует только при входе в систему), `claude mcp add --transport http --scope user agenda http://127.0.0.1:8765/mcp --header "Authorization: Bearer …"`.
@@ -499,6 +499,71 @@
 5. `deploy/` + README + строка в CLAUDE.md.
 
 **Критика (агент на Sonnet вместо Codex, у которого лимит) учтена:** `init_command` и `ASGIStaticFilesHandler` без DEBUG проверены по исходникам; абсолютный путь к БД в env-файле; `mkdir` каталога данных; `.venv/bin/uvicorn` вместо `uv run` и `WorkingDirectory`; `enable-linger`; секция обновления; бэкап через `.backup`; secure-флаги локально выключены; серверные шаблоны урезаны до раздела в README — без сервера их не проверить.
+
+#### Дополнение к шагу 7: `.env` в корне репозитория
+
+**Контекст.** Сейчас env-файл читается, только если задан `AGENDA_ENV_FILE`, и по документации лежит в `~/.config/agenda/`. Цель была, чтобы агенты не могли его прочитать. На практике это лишний шаг перед каждой командой `manage.py`. Решение пользователя от 2026-12-01: как принято, `.env` лежит в корне репозитория и подхватывается сам. От чтения агентами по-прежнему защищают глобальное правило «Secrets», hook `bash-secrets-guard` и `.gitignore` (`.env*`, `!.env.example`).
+
+**1. `config/settings.py`.** Поиск env-файла:
+- `AGENDA_ENV_FILE` не задан → читается `BASE_DIR / ".env"`, если файл есть; если нет — только переменные окружения (сервер с systemd `EnvironmentFile` или без файла).
+- `AGENDA_ENV_FILE=<путь>` → этот файл, он обязан существовать, как сейчас. Пригодится на сервере или для второго конфига.
+- `AGENDA_ENV_FILE=""` → файл не читается вовсе. Это нужно тестам.
+
+Переменные окружения по-прежнему важнее файла.
+
+**2. Изоляция тестов.**
+- `config/test_settings.py` ставит `AGENDA_ENV_FILE=""` после очистки `AGENDA_`, иначе тесты подхватят настоящий `.env` из корня, например `DEBUG=True`.
+- В `backlog/tests/test_settings.py` `BASE_ENV` получает `AGENDA_ENV_FILE: ""`.
+- Новый тест на поведение по умолчанию копирует `config/settings.py` во `tmp_path/config/` и кладёт рядом `tmp_path/.env`. `BASE_DIR` считается от `__file__`, так что настоящий `.env` тест не читает. Проверяются два случая: значения из `.env` подхватываются; без `.env` и без `AGENDA_ENV_FILE` настройки грузятся из окружения.
+- Helper `load_settings` получает необязательный путь к файлу настроек.
+
+**3. Установка и документация.**
+- `deploy/agenda-local.service`: убрать `Environment=AGENDA_ENV_FILE=…`, `.env` находится по `BASE_DIR`.
+- `.env.example`: в шапке — «скопируй в `.env` в корне репозитория (в git не попадает), `umask 077`»; ссылка на systemd `EnvironmentFile` для сервера остаётся.
+- `deploy/README.md`:
+  - шаг 2 — `(umask 077 && cp .env.example .env)`;
+  - убрать все `AGENDA_ENV_FILE=…` и `export`;
+  - ручной запуск без systemd — без переменной.
+- `README.md`:
+  - `create_token` и раздел разработки — без `AGENDA_ENV_FILE`;
+  - для разработки — `.env` с `AGENDA_DEBUG=True`;
+  - твою правку (убрана строка про SPEC/PLAN) сохраняю.
+- `CLAUDE.md`:
+  - строка Workflow про `~/.config/agenda/.env` заменяется: `.env` в корне, в git не попадает, агенты его не читают по глобальному правилу;
+  - строка в Commands — то же самое.
+- `PLAN.md`:
+  - это дополнение записываю под шагом 7;
+  - пункт «Env-файл читается, только если задан `AGENDA_ENV_FILE`» в шаге 0 помечаю «заменено 2026-12-01».
+- Память `agenda-workflow` не про это. Отдельную запись не создаю: решение записано в `PLAN.md` и `CLAUDE.md`.
+
+**Уточнения после критики (агент на Sonnet; Codex на лимите):**
+- **Чтение `AGENDA_ENV_FILE`.** Раньше он читался через `env.str(default="")`, и это не отличает «не задан» от `""`. Теперь читается через `default=None`; значение из одних пробелов приравнивается к `""`. Короткий комментарий объясняет, зачем нужен режим `""`.
+- **Сообщение об ошибке `SECRET_KEY`** называет файл, который был прочитан (после ревью). Существующий, но нечитаемый файл или каталог — `ImproperlyConfigured`, потому что `read_env` молча проглатывает такие ошибки.
+- **Тест на путь по умолчанию**, третий случай: `AGENDA_ENV_FILE=""` при существующем `.env` файл не читает.
+- **Канарейка в тестах.** `django.conf.settings.SECRET_KEY == "test-secret-key"` и `DEBUG is False`; тест громко упадёт, если настоящий `.env` протечёт в тесты.
+- **Codex.** Он не подчиняется ни правилу «Secrets», ни hook, а `-s read-only` не мешает читать `./.env` внутри рабочего каталога. В `CLAUDE.md` в пункте про Codex пишу, что каждый промпт для `codex exec` и `codex review` начинается с запрета открывать `.env*`, кроме `.env.example`, и это остаточный риск. Так же пишу про `manage.py diffsettings` и `shell`: они показывают секреты, агентам их не запускать.
+- **Старый `AGENDA_ENV_FILE`** в оболочке или юните продолжает работать: явная переменная важнее `.env` в корне.
+- **Сервер.** Там `.env` в корне должен иметь права 600 и принадлежать пользователю сервиса; либо, как раньше, используется `EnvironmentFile` или `AGENDA_ENV_FILE`.
+- **`PLAN.md`.** Пометку «заменено» получает и ручная проверка шага 0 (`AGENDA_ENV_FILE=<путь> … runserver`).
+- **Проверка грепом** расширяется: ищу любой `AGENDA_ENV_FILE` и `export AGENDA`.
+- **Коммиты.** Юнит и `.env.example` идут в коммит 1, остальная документация — в коммит 2.
+
+**Учесть:** в корне уже лежит `.env`. Я его не открываю. После правки он начнёт подхватываться автоматически, поэтому проверь, что в нём актуальные значения.
+
+**Не делаем:** поиск `.env` в текущем каталоге или выше по дереву, только `BASE_DIR`. Не трогаем: префикс `AGENDA_` и приоритет окружения над файлом.
+
+**Проверка:**
+- `uv run pytest`, `ruff check`, `ruff format --check`;
+- `DJANGO_SETTINGS_MODULE=config.test_settings uv run manage.py check`;
+- грепом убедиться, что `~/.config/agenda` и `AGENDA_ENV_FILE=~` остались только в истории `PLAN.md`.
+
+Настоящий `.env` в корне не читаю и запуск с ним не проверяю — это делаешь ты: `uv run manage.py check` без переменных.
+
+**Коммиты:**
+1. Автозагрузка `.env` из корня + тесты.
+2. Юнит, `.env.example`, оба README, CLAUDE.md, PLAN.md.
+
+Твоя правка в `README.md` уйдёт во второй коммит вместе с моими.
 
 ### 8. OAuth для чат-коннектора (только серверный режим; отложен вместе с выкатом на сервер, решение 2026-12-01)
 - Сначала свериться с актуальной документацией claude.ai Custom Connectors и MCP Auth: нужна ли Dynamic Client Registration или достаточно вручную заданных client_id/secret.

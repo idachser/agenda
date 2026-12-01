@@ -2,7 +2,6 @@
 
 A personal backlog that Claude keeps for you. Claude stores projects, ideas, features,
 bugs and TODOs through an MCP server, and a Kanban board shows them in the browser.
-`SPEC.md` holds the requirements and `PLAN.md` the implementation plan.
 
 ## Install
 
@@ -13,11 +12,10 @@ connector). Both are described in [deploy/README.md](deploy/README.md).
 ## Connect Claude Code
 
 Create a token for each machine. It is printed only once, and you revoke it by deleting it in
-the admin of your install (e.g. `http://127.0.0.1:8765/admin/`). Like every `manage.py`
-command, it needs the env file of the install:
+the admin of your install (e.g. `http://127.0.0.1:8765/admin/`):
 
 ```sh
-AGENDA_ENV_FILE=~/.config/agenda/.env uv run manage.py create_token laptop
+uv run manage.py create_token laptop
 ```
 
 Then register the server for all your projects (`--scope user`), with `<url>` being
@@ -50,16 +48,16 @@ uv run pytest                  # needs no env file
 uv run ruff check && uv run ruff format --check
 ```
 
-To run a development server, copy `.env.example` to a file outside the repository (e.g.
-`~/.config/agenda/dev.env`), fill in `AGENDA_SECRET_KEY` and set `AGENDA_DEBUG=True`. With
+To run a development server, copy `.env.example` to `.env` in the repository root (git
+ignores it), fill in `AGENDA_SECRET_KEY` and set `AGENDA_DEBUG=True`. With
 DEBUG and no `AGENDA_DATABASE_URL`, the database is `db.sqlite3` in the checkout and
 uvicorn serves the static files:
 
 ```sh
-export AGENDA_ENV_FILE=~/.config/agenda/dev.env
 uv run manage.py migrate
 uv run uvicorn config.asgi:application   # http://127.0.0.1:8000
 ```
 
-It runs on port 8000, so it doesn't clash with an installed service on 8765. `runserver`
-serves only the Django part, without `/mcp`.
+It runs on port 8000, so it doesn't clash with an installed service on 8765. A local install
+in the same checkout reads the same `.env`, so develop in a separate checkout, or point
+`AGENDA_ENV_FILE` at a dev file. `runserver` serves only the Django part, without `/mcp`.

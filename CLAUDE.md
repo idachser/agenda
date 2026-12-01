@@ -9,13 +9,13 @@ Personal backlog system: Claude (claude.ai chat, iOS, Claude Code) stores projec
 ## Workflow
 
 - Work step by step from `PLAN.md`. Before each step, write its subplan into `PLAN.md` under that step, get it critiqued by Codex (`codex exec -s read-only`), then wait for user approval before coding.
-- After implementing: tests + ruff, then review with `/code-review` and `codex review` (Codex is read-only, never lets it edit). Present findings merged, marking agreement/disagreement.
+- After implementing: tests + ruff, then review with `/code-review` and `codex review` (Codex is read-only, never lets it edit). Codex is not bound by the secrets rule or hook, so every Codex prompt must forbid opening `.env*` other than `.env.example`. Present findings merged, marking agreement/disagreement.
 - Several small logical commits per step, made only after review and the user's OK. Work on `main` (user's explicit choice for this repo).
-- The local dev env file lives outside the repo (`~/.config/agenda/.env`, path passed via env var) so no agent can read it; `.env.example` in the repo documents the variables.
+- Settings read `.env` in the repo root (gitignored; `.env.example` documents the variables). Agents never open it, exclude `.env*` from repo-wide searches (`grep -r --exclude='.env*'`), and never run `manage.py diffsettings` or `shell`, which expose its values.
 
 ## Commands
 
-uv project, Python 3.13, Django 6.1. Settings read env vars, all prefixed `AGENDA_`; locally set `AGENDA_ENV_FILE` to an env file outside the repo (see `.env.example`).
+uv project, Python 3.13, Django 6.1. Settings read env vars, all prefixed `AGENDA_`; they come from the environment and from `.env` in the repo root (`AGENDA_ENV_FILE=<path>` reads another file, an empty value none, which the tests use).
 
 - `uv sync` — install deps (`uv sync --frozen` on the server)
 - `uv run pytest` — all tests (uses `config.test_settings`, no env file needed); single test: `uv run pytest backlog/tests/test_smoke.py::test_admin_login_page_renders`
