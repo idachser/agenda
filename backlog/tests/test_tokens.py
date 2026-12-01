@@ -92,7 +92,7 @@ def test_create_token_command_prints_the_token():
     call_command("create_token", "laptop", stdout=out, stderr=err)
     raw = out.getvalue().strip()
     assert services.authenticate_token(raw).name == "laptop"
-    assert "claude mcp add" in err.getvalue()
+    assert "claude mcp add --transport http --scope user agenda" in err.getvalue()
 
 
 def test_create_token_command_rejects_taken_name():

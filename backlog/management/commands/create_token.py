@@ -20,8 +20,8 @@ class Command(BaseCommand):
         self.stdout.write(raw)
         self.stderr.write(
             "\nShown only once. Add it to Claude Code (keep it out of shell history, e.g. with "
-            "a leading space):\n"
-            '  claude mcp add --transport http agenda <URL>/mcp --header "Authorization: Bearer '
-            '<token>"',
+            "a leading space if your shell ignores such lines):\n"
+            "  claude mcp add --transport http --scope user agenda <URL>/mcp "
+            '--header "Authorization: Bearer <token>"',
             style_func=lambda text: text,
         )
