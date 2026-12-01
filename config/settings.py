@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 
 import environ
@@ -11,16 +12,31 @@ ENV_PREFIX = "AGENDA_"
 env = environ.Env()
 env.prefix = ENV_PREFIX
 
-if env_file := env.str("ENV_FILE", default=""):
+# An empty AGENDA_ENV_FILE reads no file at all, so the tests never pick up the developer's
+# .env. Not env.str: with default=None, django-environ turns "" into None as well.
+env_file = os.environ.get(f"{ENV_PREFIX}ENV_FILE")
+if env_file is None:
+    env_path = BASE_DIR / ".env"
+    if not env_path.exists():
+        env_path = None
+elif env_file.strip():
     env_path = Path(env_file).expanduser()
-    # read_env only logs (to an unconfigured logger) when the file is missing.
-    if not env_path.is_file():
+    if not env_path.exists():
         raise ImproperlyConfigured(f"{ENV_PREFIX}ENV_FILE points to a missing file: {env_path}")
+else:
+    env_path = None
+
+if env_path is not None:
+    # read_env swallows a missing or unreadable file with an INFO log nobody sees.
+    if not env_path.is_file() or not os.access(env_path, os.R_OK):
+        raise ImproperlyConfigured(f"Env file is not a readable file: {env_path}")
+    # Variables already in the environment win over the file.
     environ.Env.read_env(env_path)
 
 SECRET_KEY = env.str("SECRET_KEY", default="").strip()
 if not SECRET_KEY:
-    raise ImproperlyConfigured(f"Set {ENV_PREFIX}SECRET_KEY to a non-empty value")
+    where = f" (e.g. in {env_path})" if env_path else ""
+    raise ImproperlyConfigured(f"Set {ENV_PREFIX}SECRET_KEY to a non-empty value{where}")
 DEBUG = env.bool("DEBUG", default=False)
 ALLOWED_HOSTS = env.list("ALLOWED_HOSTS", default=[])
 CSRF_TRUSTED_ORIGINS = env.list("CSRF_TRUSTED_ORIGINS", default=[])

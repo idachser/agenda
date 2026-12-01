@@ -1,21 +1,24 @@
 import importlib.util
 import os
 import re
+import shutil
 from unittest import mock
 
 import pytest
+from django.conf import settings as django_settings
 from django.core.exceptions import ImproperlyConfigured
 
 import config.settings
 
 SETTINGS_PATH = config.settings.__file__
 BASE_ENV = {
+    "AGENDA_ENV_FILE": "",
     "AGENDA_SECRET_KEY": "test-secret-key",
     "AGENDA_DATABASE_URL": "sqlite://:memory:",
 }
 
 
-def load_settings(**env):
+def load_settings(settings_path=SETTINGS_PATH, **env):
     """Execute settings.py as a fresh module under exactly the given AGENDA_ variables.
 
     importlib.reload would keep attributes a new run doesn't assign and leave the module
@@ -25,7 +28,7 @@ def load_settings(**env):
     environment.update({**BASE_ENV, **env})
     environment = {k: v for k, v in environment.items() if v is not None}
     with mock.patch.dict(os.environ, environment, clear=True):
-        spec = importlib.util.spec_from_file_location("agenda_settings_probe", SETTINGS_PATH)
+        spec = importlib.util.spec_from_file_location("agenda_settings_probe", settings_path)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
     return module
@@ -97,6 +100,64 @@ def test_env_file_is_read_but_does_not_override_the_environment(tmp_path):
     assert settings.TIME_ZONE == "Asia/Tokyo"
     assert settings.LANGUAGE_CODE == "ru"
     assert "AGENDA_TIME_ZONE" not in os.environ
+
+
+@pytest.fixture
+def checkout(tmp_path):
+    """A copy of settings.py in a fake checkout, so BASE_DIR / ".env" is under tmp_path."""
+    (tmp_path / "config").mkdir()
+    shutil.copy(SETTINGS_PATH, tmp_path / "config" / "settings.py")
+    return tmp_path
+
+
+def test_env_file_defaults_to_the_checkout(checkout):
+    (checkout / ".env").write_text("AGENDA_TIME_ZONE=Asia/Tokyo\n")
+    settings_path = checkout / "config" / "settings.py"
+    assert load_settings(settings_path, AGENDA_ENV_FILE=None).TIME_ZONE == "Asia/Tokyo"
+    assert load_settings(settings_path, AGENDA_ENV_FILE="").TIME_ZONE == "Europe/Berlin"
+    assert load_settings(settings_path, AGENDA_ENV_FILE="  ").TIME_ZONE == "Europe/Berlin"
+
+
+def test_missing_checkout_env_file_is_fine(checkout):
+    settings = load_settings(checkout / "config" / "settings.py", AGENDA_ENV_FILE=None)
+    assert settings.SECRET_KEY == "test-secret-key"
+
+
+def test_missing_secret_key_names_the_env_file_that_was_read(checkout):
+    (checkout / ".env").write_text("AGENDA_TIME_ZONE=Asia/Tokyo\n")
+    with pytest.raises(ImproperlyConfigured, match=re.escape(str(checkout / ".env"))):
+        load_settings(
+            checkout / "config" / "settings.py", AGENDA_ENV_FILE=None, AGENDA_SECRET_KEY=None
+        )
+
+
+def test_explicit_env_file_replaces_the_checkout_one(checkout):
+    (checkout / ".env").write_text("AGENDA_TIME_ZONE=Asia/Tokyo\nAGENDA_LANGUAGE_CODE=de\n")
+    other = checkout / "other.env"
+    other.write_text("AGENDA_TIME_ZONE=America/Lima\n")
+    settings = load_settings(checkout / "config" / "settings.py", AGENDA_ENV_FILE=str(other))
+    assert settings.TIME_ZONE == "America/Lima"
+    assert settings.LANGUAGE_CODE == "en-us"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads any file")
+def test_unreadable_env_file_is_an_error(checkout):
+    env_file = checkout / ".env"
+    env_file.write_text("AGENDA_TIME_ZONE=Asia/Tokyo\n")
+    env_file.chmod(0)
+    with pytest.raises(ImproperlyConfigured, match="not a readable file"):
+        load_settings(checkout / "config" / "settings.py", AGENDA_ENV_FILE=None)
+
+
+def test_checkout_env_directory_is_an_error(checkout):
+    (checkout / ".env").mkdir()
+    with pytest.raises(ImproperlyConfigured, match="not a readable file"):
+        load_settings(checkout / "config" / "settings.py", AGENDA_ENV_FILE=None)
+
+
+def test_the_suite_does_not_read_the_developers_env_file():
+    assert django_settings.SECRET_KEY == "test-secret-key"
+    assert django_settings.DEBUG is False
 
 
 def test_forwarded_proto_is_trusted_only_when_enabled():
