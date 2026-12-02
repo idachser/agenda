@@ -1,0 +1,12 @@
+# Keep secrets and local state out of the build context, not only out of the image.
+.env*
+!.env.example
+db.sqlite3*
+staticfiles/
+.venv/
+.git/
+**/__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.coverage

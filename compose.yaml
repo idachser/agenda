@@ -1,0 +1,32 @@
+# One file for both install modes; .env decides which (see deploy/README.md).
+x-app: &app
+  image: agenda
+  env_file: .env
+  environment:
+    AGENDA_DATABASE_URL: sqlite:////data/db.sqlite3
+    AGENDA_SERVE_STATIC: "True"
+  volumes:
+    - data:/data
+  restart: unless-stopped
+  init: true
+
+services:
+  app:
+    <<: *app
+    build: .
+    ports:
+      # Loopback only: serve trusts X-Forwarded-* from any client (forwarded_allow_ips="*").
+      - "127.0.0.1:${AGENDA_PORT:-8765}:8000"
+
+  backup:
+    <<: *app
+    # Runs the image app builds; "never" keeps compose from looking for it in a registry.
+    pull_policy: never
+    depends_on:
+      - app
+    command: ["python", "manage.py", "backup", "--every", "24h"]
+
+# A named volume, not a host folder: on Docker Desktop (macOS, Windows) host folders are
+# shared through a file system that SQLite's WAL locking does not work reliably on.
+volumes:
+  data:
