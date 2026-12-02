@@ -43,7 +43,7 @@ descriptions in [backlog/mcp_server.py](backlog/mcp_server.py) tell Claude when 
 ## claude.ai chat and iOS
 
 Not available yet. The connector calls the MCP server from Anthropic's cloud, so it needs
-the server install and OAuth (step 8 of `PLAN.md`); it cannot reach `localhost`.
+the server install and OAuth, which is not built yet; it cannot reach `localhost`.
 
 ## Development
 
