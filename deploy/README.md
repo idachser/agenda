@@ -126,8 +126,67 @@ git pull
 docker compose up -d --build
 ```
 
+On a server with automatic deploys (below), a push to `main` does this for you.
+
 Migrations run on start. If there are any, the database is first copied to
 `backups/pre-migrate-<hash>.sqlite3`. Old images pile up; `docker image prune` removes them.
+
+## Automatic deploys
+
+`.github/workflows/ci.yml` runs the tests, ruff and an image build on every push and pull
+request. On a push to `main` that passes, it connects to the server over SSH, where the key
+may run nothing but `deploy/deploy.sh`. The script checks out exactly the commit that was
+tested (it must be on `origin/main`), runs `docker compose up -d --build` and waits until
+the app listens. If that fails, it goes back to the previous commit and starts that again;
+migrations already applied stay applied, and `backups/pre-migrate-*.sqlite3` in the data
+volume holds the database from before them. `.env` and the data volume stay as they are.
+Local changes to tracked files in the server's checkout are discarded, so change the
+server only through git.
+
+One-time setup, for the server user that owns the checkout and may run `docker`:
+
+0. The script runs `git fetch` without your SSH agent, so the checkout must fetch on its
+   own. For this public repository, use HTTPS:
+
+   ```sh
+   git remote set-url origin https://github.com/idachser/agenda.git
+   git fetch origin   # must work without asking for anything
+   ```
+
+1. Create a key for this repository only, anywhere (here on your machine):
+
+   ```sh
+   ssh-keygen -t ed25519 -N "" -C agenda-deploy -f agenda-deploy
+   ```
+
+2. On the server, add the public key (`agenda-deploy.pub`) to that user's
+   `~/.ssh/authorized_keys`, restricted to the deploy script. One line, with the path to
+   your checkout:
+
+   ```
+   restrict,command="sh /path/to/agenda/deploy/deploy.sh" ssh-ed25519 AAAA... agenda-deploy
+   ```
+
+3. Store the connection in the repository's GitHub secrets (`gh` asks for the values it
+   does not read from a file):
+
+   ```sh
+   gh secret set DEPLOY_SSH_KEY < agenda-deploy
+   ssh-keyscan -t ed25519 <server> | gh secret set DEPLOY_KNOWN_HOSTS
+   gh secret set DEPLOY_HOST    # the server's name or IP
+   gh secret set DEPLOY_USER    # the user from step 2
+   ```
+
+   If sshd listens on another port than 22, also `gh secret set DEPLOY_PORT` and scan
+   with `ssh-keyscan -p <port> …`.
+
+   Compare the scanned host key with the server's own
+   (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` there) before trusting it.
+
+4. Delete the private key file `agenda-deploy` on your machine; GitHub keeps the only copy.
+
+A failed deploy shows in the workflow run; the app's own errors are in
+`docker compose logs app` on the server.
 
 ## Logs
 

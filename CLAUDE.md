@@ -18,6 +18,7 @@ Personal backlog system: Claude (claude.ai chat, iOS, Claude Code) stores projec
 uv project, Python 3.13, Django 6.1. Settings read env vars, all prefixed `AGENDA_`; they come from the environment and from `.env` in the repo root (`AGENDA_ENV_FILE=<path>` reads another file, an empty value none, which the tests use). The root `.env` belongs to the Docker install, so a dev server outside Docker uses `AGENDA_ENV_FILE`.
 
 - `docker compose up -d --build` — install or update (both modes); `docker compose exec app python manage.py <cmd>` for `createsuperuser`, `create_token`, `check --deploy`; `docker compose logs app`
+- CI/CD (`.github/workflows/ci.yml`): tests, ruff and an image build on every push and PR; a green push to `main` deploys to the server over SSH, where the deploy key's forced command runs `deploy/deploy.sh` with the tested SHA (reset to it, `docker compose up -d --build`, port probe, rollback to the previous commit on failure). So pushing `main` deploys — confirm with the user first.
 - `uv sync` — install deps
 - `uv run pytest` — all tests (uses `config.test_settings`, no env file needed); single test: `uv run pytest backlog/tests/test_smoke.py::test_admin_login_page_renders`
 - `uv run ruff check` / `uv run ruff format`
