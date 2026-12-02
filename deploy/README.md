@@ -102,6 +102,9 @@ After the install steps above, on the server:
    `AGENDA_SECURE_HSTS_SECONDS` starts at 300. Once HTTPS works, raise it to `31536000`
    and run `docker compose up -d`.
 
+The nginx site limits login attempts (`/login/` and `/admin/login/`) to 5 a minute per
+address, with a burst of 5; more get `429`. Django itself has no such limit, so keep it.
+
 The container's port is bound to `127.0.0.1` only, so it is reachable through nginx alone.
 Docker's port publishing bypasses firewalls such as ufw, which is why it must stay that way.
 
