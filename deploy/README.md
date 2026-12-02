@@ -78,14 +78,25 @@ Locally, open <http://127.0.0.1:8765/> and log in. Another port: set `AGENDA_POR
 After the install steps above, on the server:
 
 1. Point the domain's DNS record (A/AAAA) at the server.
-2. Install the nginx site, with your domain in place of `agenda.example.com`:
+2. Install the nginx site, with your domain in place of `agenda.example.com`. Where it goes
+   depends on how your nginx includes sites (`grep include /etc/nginx/nginx.conf`). With
+   `conf.d/*.conf` (nginx.org packages):
 
    ```sh
    sed "s/agenda.example.com/<your domain>/" deploy/nginx-agenda.conf \
-     | sudo tee /etc/nginx/sites-available/agenda > /dev/null
-   sudo ln -s /etc/nginx/sites-available/agenda /etc/nginx/sites-enabled/agenda
+     | sudo tee /etc/nginx/conf.d/agenda.conf > /dev/null
+   ```
+
+   With `sites-enabled/*` (Debian's package), write it to
+   `/etc/nginx/sites-available/agenda` instead and link it:
+   `sudo ln -s /etc/nginx/sites-available/agenda /etc/nginx/sites-enabled/agenda`. Then:
+
+   ```sh
    sudo nginx -t && sudo systemctl reload nginx
    ```
+
+   nginx serves every site on the host from ports 80 and 443, so other services belong
+   behind it the same way: each on its own `127.0.0.1` port with its own site file.
 
 3. Get the certificate; certbot adds HTTPS and the redirect from http to the site:
 
