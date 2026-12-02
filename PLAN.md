@@ -565,6 +565,193 @@
 
 Твоя правка в `README.md` уйдёт во второй коммит вместе с моими.
 
+#### Подплан установки через Docker и выката на сервер (решение 2026-12-02)
+
+**Контекст.** Локальный MVP готов (шаг 9). Выкат нужен для шага 8. Решения пользователя от 2026-12-02:
+- выкат на сервер возобновлён;
+- вместо systemd — Docker, установка проще и кроссплатформенная.
+
+Первый вариант этого подплана (systemd, unix-сокет, nginx отдаёт статику) отклонён до реализации. Строка «Не делаем: Docker» в подплане шага 7 отменена.
+
+Исходные данные:
+- сервер на Debian с nginx и certbot, не тот, где стоит блог;
+- адрес — поддомен блога, в шаблонах плейсхолдер `agenda.example.com`;
+- команды на сервере выполняешь ты по `deploy/README.md`, я готовлю файлы и разбираю ошибки по выводу команд.
+
+**Схема.** Один `compose.yaml` для обоих режимов, режим задаёт только `.env`.
+- Локально — Linux, macOS, Windows (Docker Desktop/WSL2). На сервере — Linux.
+- Образ собирается на той же машине из checkout, поэтому архитектура (amd64 или arm64) совпадает с хостом. Реестр, CI и buildx multi-arch не нужны. Колёса для x86_64 и aarch64 в `uv.lock` есть у всех нативных зависимостей.
+- В образе нет shell-скриптов: запуск и бэкап делают management-команды. Make и bash для установки не нужны.
+- Статику отдаёт uvicorn (`SERVE_STATIC=True` в обоих режимах), `collectstatic` не нужен.
+- На сервере хостовый nginx с certbot проксирует на `127.0.0.1:8765`.
+
+**Готово, когда:**
+- локально: `docker compose up -d --build` поднимает UI на `http://127.0.0.1:8765`, Claude Code работает с `/mcp`, нынешняя база перенесена;
+- на сервере: UI открывается по HTTPS с логином, Claude Code работает с `https://<домен>/mcp` по токену;
+- трассировка 500 видна в `docker compose logs app`;
+- бэкап появился в томе.
+
+**1. Логирование (код).** В `config/settings.py` нет `LOGGING`. По умолчанию консольный обработчик Django работает только при `DEBUG=True`, а при `DEBUG=False` трассировки 500 уходят в `mail_admins` с пустым `ADMINS`, то есть пропадают (`django/utils/log.py`). Исправление:
+- один `StreamHandler` в stderr на `root`, поэтому пишут все логгеры: `django.request`, `backlog`, `mcp`;
+- у `django` убирается консольный обработчик с фильтром `require_debug_true`, чтобы при `DEBUG=True` строки не дублировались;
+- `disable_existing_loggers: False`, потому что uvicorn настраивает свои логгеры раньше Django;
+- уровень задаётся через `AGENDA_LOG_LEVEL`, по умолчанию `INFO`.
+
+Тест: исключение во view при `DEBUG=False` даёт запись `django.request` уровня ERROR с трассировкой. Сначала тест падает, потом исправление.
+
+**2. `manage.py backup` (код).** Онлайн-бэкап через `sqlite3.backup`; путь к БД берётся из `settings.DATABASES`, не из аргумента.
+- Каталог `--dir`, по умолчанию `<каталог БД>/backups`.
+- Источник открывается read-only, поэтому опечатка в пути не создаст пустую базу.
+- Файл `db-YYYY-MM-DD.sqlite3` пишется во временный `.tmp-<имя>` в том же каталоге, затем `os.replace`. Временное имя не попадает под шаблон ротации. Повторный запуск в тот же день атомарно заменяет копию. Остатки `.tmp-*` после сбоя удаляются при старте.
+- Хранятся последние `--keep` (14) файлов. Удаляются только файлы по шаблону `db-*.sqlite3`.
+- `--every 24h` — цикл для сервиса-спутника: бэкап сразу, потом раз в интервал. Ошибка одного прогона пишется в лог, цикл продолжается. Спутник стартует вместе с `app`, до `migrate`, поэтому пока файла БД нет, цикл проверяет его раз в минуту, а не ждёт сутки.
+- Не SQLite в `DATABASES` — понятная ошибка.
+- Тесты на файловой БД во `tmp_path`: копия читается и содержит данные; ротация; чужие файлы не тронуты; повтор в тот же день.
+
+**3. `manage.py serve` (код).** Точка входа контейнера:
+- сначала бэкап `pre-migrate-<хеш плана миграций>.sqlite3`, если выполнены два условия:
+  - файл БД уже существует; это проверяется до любого обращения к `connection`, потому что подключение SQLite создаёт пустой файл;
+  - есть непримененные миграции.
+
+  Если такой файл уже есть, бэкап не повторяется: при падающей миграции и `restart: unless-stopped` цикл рестартов иначе вытеснил бы хорошие копии. Хранятся последние 5;
+- затем `migrate --noinput` и `connections.close_all()`;
+- затем `uvicorn.run("config.asgi:application", host, port, proxy_headers=True, forwarded_allow_ips="*")`.
+
+Флаги `--host` (по умолчанию `0.0.0.0`) и `--port` (8000). `forwarded_allow_ips="*"`:
+- запрос приходит из docker-proxy с адреса шлюза, а не с 127.0.0.1;
+- без флага `scope["scheme"]` остаётся `http`, а MCP SDK на шаге 8 строит из него URL в метаданных OAuth;
+- снаружи порт закрыт: он опубликован только на `127.0.0.1`.
+
+Тест: порядок вызовов и аргументы uvicorn (подменённый `uvicorn.run`), бэкап только при непримененных миграциях и только один раз на план.
+
+**4. Образ и compose.**
+- `Dockerfile`:
+  - `python:3.13-slim`;
+  - uv копируется из `ghcr.io/astral-sh/uv:<версия>` с фиксированной версией;
+  - сначала `uv sync --frozen --no-dev --no-install-project` по `pyproject.toml` и `uv.lock` (кешируемый слой), потом код;
+  - переменные окружения:
+    - `UV_COMPILE_BYTECODE=1`, `UV_LINK_MODE=copy`;
+    - `UV_PYTHON_DOWNLOADS=never`, чтобы uv брал Python из образа;
+    - `PYTHONUNBUFFERED=1`, иначе логи и вывод `create_token` задерживаются;
+    - `PATH` на `.venv/bin`;
+  - `--no-install-project` оставлен ради кешируемого слоя: проект не пакет (`package = false`);
+  - пользователь `app`, каталог `/data` принадлежит ему;
+  - `CMD ["python", "manage.py", "serve"]`.
+- `.dockerignore`: `.env*` (кроме `.env.example`), `db.sqlite3*`, `.venv`, `.git`, кеши, `.coverage`.
+- `compose.yaml`:
+  - общая часть в `x-app: &app` (YAML-якорь), её берут оба сервиса:
+    - `build: .`, `env_file: .env`;
+    - `environment` с `AGENDA_DATABASE_URL=sqlite:////data/db.sqlite3` и `AGENDA_SERVE_STATIC=True`; они важнее `env_file`;
+    - том;
+    - `restart: unless-stopped`;
+    - `init: true`: tini передаёт SIGTERM, и остановка обходится без 10-секундного kill;
+  - сервис `app`: `ports: "127.0.0.1:${AGENDA_PORT:-8765}:8000"`;
+  - сервис `backup`: `command: python manage.py backup --every 24h`, без портов. Без `env_file` настройки не загрузятся (нет `SECRET_KEY`), поэтому якорь обязателен;
+  - named volume `data:/data`. Не bind mount: на macOS и Windows Docker Desktop пробрасывает папки хоста так, что блокировки SQLite и mmap `-shm` в режиме WAL работают ненадёжно.
+- `.gitattributes`: `* text=auto eol=lf`, чтобы checkout на Windows не превращал файлы в CRLF.
+
+**5. nginx (только сервер).** `deploy/nginx-agenda.conf` — блок `server` для `agenda.example.com` на порту 80; HTTPS и редирект добавит `certbot --nginx -d <домен>`. В блоке:
+- `location ~ ^/mcp/?$` → `proxy_pass http://127.0.0.1:8765`, `proxy_buffering off`, `proxy_read_timeout 1h`, `proxy_http_version 1.1` с `Connection ""`;
+- `location /` → тот же `proxy_pass`;
+- заголовки `Host $host`, `X-Forwarded-Proto $scheme`, `X-Forwarded-For`; `client_max_body_size 1m`.
+
+`/.well-known/` для шага 8 попадёт в `location /`.
+
+**6. Документация и конфиг.**
+- `deploy/README.md` целиком переписан: требования (Docker с compose v2; на Debian `docker.io` может быть без compose v2 и buildx, проверить `docker compose version`, иначе Docker CE), установка и обновление общие для обоих режимов, затем раздел «Сервер», бэкапы, перенос базы.
+- Первая установка:
+  1. `git clone`, `cd`;
+  2. `cp .env.example .env`, заполнить ключ и секцию режима;
+  3. `docker compose up -d --build`;
+  4. `docker compose exec app python manage.py createsuperuser`;
+  5. `docker compose exec app python manage.py create_token <name>`, затем `claude mcp add`.
+- На сервере дополнительно:
+  - DNS-запись;
+  - конфиг nginx с доменом и `nginx -t`;
+  - `certbot --nginx`;
+  - `docker compose exec app python manage.py check --deploy`.
+- Обновление: `git pull` и `docker compose up -d --build`, миграции сами.
+- Бэкапы:
+  - забрать на хост — `docker compose cp backup:/data/backups ./backups`;
+  - `docker compose down -v` удаляет том вместе с бэкапами;
+  - off-site копия — на тебе.
+- Перенос нынешней локальной БД:
+  1. онлайн-бэкап из нынешнего `~/.local/share/agenda/db.sqlite3`;
+  2. остановить нынешний uvicorn на 8765;
+  3. `docker compose create app` (том появится, сервис не запустится);
+  4. `docker compose cp <файл> app:/data/db.sqlite3`;
+  5. `docker compose run --rm --user root app chown app:app /data/db.sqlite3`: `cp` кладёт файл от root, и `app` не сможет в него писать;
+  6. `docker compose up -d`.
+
+  Онлайн-бэкап даёт один файл, без `-wal`. Путь в `cp` относительный: в путях `C:\…` двоеточие разбирается неоднозначно. Через stdin не копировать, PowerShell портит бинарный поток.
+- `.env.example`:
+  - подсказка для ключа: `docker run --rm python:3.13-slim python -c "import secrets; print(secrets.token_urlsafe(50))"`. Без `$`, иначе compose подставит переменную; работает на любой ОС без локального Python;
+  - `AGENDA_DATABASE_URL` и `SERVE_STATIC` пометить «задаёт compose»; из секции server убрать `SERVE_STATIC=False` и `STATIC_ROOT`;
+  - сохранять `.env` с LF: `.gitattributes` на него не действует, а Блокнот с CRLF добавит `\r` к значениям, например к `ALLOWED_HOSTS`. То же в README;
+  - `AGENDA_PORT`, `AGENDA_LOG_LEVEL`;
+  - в секции server — `SECURE_HSTS_SECONDS=300`: поднять до года, когда HTTPS проверен, потому что HSTS на год быстро не откатить;
+  - убрать примечание про systemd `EnvironmentFile`.
+- `README.md`: установка через Docker. Разработка остаётся на `uv run` с dev-конфигом через `AGENDA_ENV_FILE=<путь>`, потому что `.env` в корне теперь занят установкой: `uv run` на нём падает без `DATABASE_URL`, который задаёт compose. Тесты не затронуты, `config/test_settings.py` ставит `AGENDA_ENV_FILE=""`.
+- `CLAUDE.md`:
+  - «Install modes» и Commands — Docker;
+  - агентам нельзя запускать `docker compose config`, `docker inspect` и `exec … env`: они печатают секреты, как `diffsettings`;
+  - про `LOGGING`.
+- `PLAN.md`:
+  - у шага 7 пометка «Docker вместо systemd, 2026-12-02»;
+  - у шага 8 снять «отложен».
+- Память `install-modes` обновить.
+- `deploy/agenda-local.service` больше не нужен — удаляешь ты.
+
+**Не делаем:**
+- реестр образов и CI;
+- Caddy и Traefik: порты 80 и 443 на сервере у nginx;
+- off-site бэкап, почту, Sentry;
+- HEALTHCHECK: без swarm Docker не перезапускает контейнер по нему, а запрос пришлось бы подделывать под `ALLOWED_HOSTS` и SSL-редирект;
+- Makefile и скрипты-мастера;
+- OAuth (шаг 8).
+
+**Проверка.**
+- `uv run pytest`, `ruff check`, `ruff format --check`.
+- Прогон Docker в копии репозитория в scratchpad. Копию делаю без `.env*`, со своим тестовым `.env`, отдельным именем проекта compose и `AGENDA_PORT`, не занятым твоим uvicorn:
+  - `docker compose up -d --build`;
+  - логин-страница и CSS;
+  - `create_token` и `/mcp` (`list_projects`), `/mcp/`;
+  - `X-Forwarded-Proto: https` при `USE_X_FORWARDED_PROTO` и `SECURE_SSL_REDIRECT`: нет редиректа, а `scope["scheme"]` в uvicorn равен `https` (временный лог);
+  - трассировка 500 в `docker compose logs`;
+  - бэкап появился, в том числе когда спутник стартовал раньше миграций; `restart` не теряет данные;
+  - после первого создания том принадлежит `app`; перенос базы через `docker compose cp` и `chown` работает;
+  - при повторных рестартах pre-migrate-бэкап делается один раз;
+  - ключ с `$` и строки с CRLF в `.env` — проверить, что сделает compose, и записать в README.
+- Прогон для другой архитектуры и на Windows/macOS не делаю, проверить не на чем. Кроссплатформенность держится на отсутствии shell-скриптов, named volume и LF.
+- `nginx -t` для шаблона — если nginx есть локально, иначе проверяю глазами.
+- Реальный выкат — твой шаг по README.
+
+**Коммиты:**
+1. Подплан в `PLAN.md`.
+2. `LOGGING` + тест.
+3. `manage.py backup` + тесты.
+4. `manage.py serve` + тест.
+5. `Dockerfile`, `.dockerignore`, `compose.yaml`, `.gitattributes`.
+6. `deploy/nginx-agenda.conf`, `deploy/README.md`, `.env.example`, `README.md`, `CLAUDE.md`, пометки в `PLAN.md`.
+
+**Критика (агент на Sonnet; у Codex лимит до 24.12) учтена:**
+- `chown` после `docker compose cp`;
+- pre-migrate-бэкап один раз на план миграций;
+- спутник `backup` получает `env_file`, `restart` и `init` через якорь и ждёт появления БД;
+- временный файл бэкапа вне шаблона ротации;
+- из `.env.example` убраны `SERVE_STATIC=False` и `STATIC_ROOT`;
+- `.env` с LF;
+- `PYTHONUNBUFFERED`, `UV_PYTHON_DOWNLOADS=never`, `UV_LINK_MODE=copy`;
+- `connections.close_all()` перед uvicorn.
+
+Подтверждено по исходникам:
+- `django.setup()` при импорте `config.asgi` повторно безопасен;
+- `forwarded_allow_ips="*"` выставляет схему и для `/mcp`;
+- `SECURE_SSL_REDIRECT` на `/mcp` не действует;
+- WAL между двумя контейнерами на одном томе работает: ядро одно, uid один.
+
+**Не согласен:** критик предлагал вместо сервиса-спутника cron на хосте. Оставляю спутник: cron нет на Windows.
+
 ### 8. OAuth для чат-коннектора (только серверный режим; отложен вместе с выкатом на сервер, решение 2026-12-01)
 - Сначала свериться с актуальной документацией claude.ai Custom Connectors и MCP Auth: нужна ли Dynamic Client Registration или достаточно вручную заданных client_id/secret.
 - Django — authorization server: `django-oauth-toolkit` (authorization code + PKCE), `/.well-known/oauth-authorization-server`, при необходимости — эндпоинт DCR.
