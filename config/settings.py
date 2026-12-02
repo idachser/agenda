@@ -119,7 +119,7 @@ LOGOUT_REDIRECT_URL = "login"
 STATIC_URL = "static/"
 STATIC_ROOT = env.path("STATIC_ROOT", default=BASE_DIR / "staticfiles")
 STATICFILES_DIRS = [BASE_DIR / "static"]
-# The local install has no nginx in front, so uvicorn serves static files itself.
+# compose.yaml turns this on in both install modes.
 SERVE_STATIC = env.bool("SERVE_STATIC", default=DEBUG)
 
 # Django's default console handler only runs with DEBUG=True and errors otherwise go to

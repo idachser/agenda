@@ -5,9 +5,16 @@ bugs and TODOs through an MCP server, and a Kanban board shows them in the brows
 
 ## Install
 
-Agenda runs either locally on `127.0.0.1` (board and Claude Code on that machine) or on a
-server behind nginx with HTTPS (reachable from anywhere, needed for the claude.ai
-connector). Both are described in [deploy/README.md](deploy/README.md).
+Agenda runs in Docker on Linux, macOS or Windows, either locally on `127.0.0.1` (board and
+Claude Code on that machine) or on a server behind nginx with HTTPS (reachable from
+anywhere, needed for the claude.ai connector). Both are described in
+[deploy/README.md](deploy/README.md); in short:
+
+```sh
+cp .env.example .env          # then fill it in
+docker compose up -d --build
+docker compose exec app python manage.py createsuperuser
+```
 
 ## Connect Claude Code
 
@@ -15,7 +22,7 @@ Create a token for each machine. It is printed only once, and you revoke it by d
 the admin of your install (e.g. `http://127.0.0.1:8765/admin/`):
 
 ```sh
-uv run manage.py create_token laptop
+docker compose exec app python manage.py create_token laptop
 ```
 
 Then register the server for all your projects (`--scope user`), with `<url>` being
@@ -48,16 +55,17 @@ uv run pytest                  # needs no env file
 uv run ruff check && uv run ruff format --check
 ```
 
-To run a development server, copy `.env.example` to `.env` in the repository root (git
-ignores it), fill in `AGENDA_SECRET_KEY` and set `AGENDA_DEBUG=True`. With
-DEBUG and no `AGENDA_DATABASE_URL`, the database is `db.sqlite3` in the checkout and
-uvicorn serves the static files:
+To run a development server without Docker, create an env file with `AGENDA_SECRET_KEY`
+and `AGENDA_DEBUG=True` and point `AGENDA_ENV_FILE` at it. Settings would otherwise read
+`.env` in the repository root, which belongs to the Docker install and lacks the database
+URL that `compose.yaml` adds. With DEBUG and no `AGENDA_DATABASE_URL`, the database is
+`db.sqlite3` in the checkout and uvicorn serves the static files:
 
 ```sh
+export AGENDA_ENV_FILE=~/agenda-dev.env
 uv run manage.py migrate
 uv run uvicorn config.asgi:application   # http://127.0.0.1:8000
 ```
 
-It runs on port 8000, so it doesn't clash with an installed service on 8765. A local install
-in the same checkout reads the same `.env`, so develop in a separate checkout, or point
-`AGENDA_ENV_FILE` at a dev file. `runserver` serves only the Django part, without `/mcp`.
+It runs on port 8000, so it doesn't clash with an install on 8765. `runserver` serves
+only the Django part, without `/mcp`.

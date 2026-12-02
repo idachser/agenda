@@ -46,7 +46,6 @@ def build_application():
 
     Each call builds a fresh MCP app, because its session manager can run only once.
     """
-    # uvicorn, unlike runserver, serves no static files; on a server nginx does.
     django_app = (
         ASGIStaticFilesHandler(django_application) if settings.SERVE_STATIC else django_application
     )

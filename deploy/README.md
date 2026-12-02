@@ -1,9 +1,10 @@
 # Installing Agenda
 
-Agenda runs as one process: uvicorn serves the Kanban UI and the MCP endpoint `/mcp`.
-Choose where it runs:
+Agenda runs in Docker: one container serves the Kanban UI and the MCP endpoint `/mcp`, a
+second one backs up the database once a day. The same `compose.yaml` covers both modes;
+`.env` decides which one you get.
 
-|                                   | Local (`127.0.0.1`)    | Server (nginx + HTTPS) |
+|                                   | Local                  | Server (nginx + HTTPS) |
 |-----------------------------------|------------------------|------------------------|
 | Kanban UI                         | this machine only      | from anywhere          |
 | Claude Code                       | on this machine        | on any machine         |
@@ -12,110 +13,163 @@ Choose where it runs:
 The chat connector calls `/mcp` from Anthropic's cloud, so it needs a public HTTPS URL;
 it cannot reach `localhost`.
 
-Both modes need Python 3.13 and [uv](https://docs.astral.sh/uv/), and read settings from
-`AGENDA_*` environment variables. `.env.example` lists them, split into a section for
-each mode.
+The commands are the same on Linux, macOS and Windows (PowerShell). The image is built on
+your machine, so it matches its architecture (x86-64 or ARM).
 
-## Local
+## Requirements
 
-The commands assume the checkout lives in `~/code/agenda`; adjust the paths if not.
+- Git.
+- Docker with Compose v2: Docker Desktop on macOS and Windows, Docker Engine on Linux.
+  `docker compose version` must work. Debian's own `docker.io` package may lack Compose v2
+  and buildx; install Docker CE from docker.com if it does.
+- Server mode also needs a domain pointing at the server, and nginx with certbot.
 
-1. Install the dependencies:
+## Install
 
-   ```sh
-   cd ~/code/agenda
-   uv sync --frozen
-   ```
-
-2. Create `.env` in the checkout (git ignores it). In it, fill in `AGENDA_SECRET_KEY` (the
-   command to generate one is in the file), uncomment `AGENDA_DATABASE_URL` with `<user>`
-   replaced by your user name, and uncomment the "local" section:
+1. Get the code:
 
    ```sh
-   mkdir -p ~/.local/share/agenda
-   (umask 077 && cp .env.example .env)
-   $EDITOR .env
+   git clone <repository url> agenda
+   cd agenda
    ```
 
-3. Create the database, your login and a token for Claude Code:
+2. Create `.env` from the template (git ignores it; keep it readable only by you on a
+   server, e.g. `chmod 600 .env`):
 
    ```sh
-   uv run manage.py migrate
-   uv run manage.py createsuperuser
-   uv run manage.py create_token laptop   # printed once
+   cp .env.example .env
    ```
 
-4. Run it as a systemd user service. Replace `/path/to/agenda` in the unit first:
+   In it, set `AGENDA_SECRET_KEY` (the command to generate one is in the file) and uncomment
+   the section of your mode. In server mode, replace `agenda.example.com` with your domain.
+   Save it with LF line endings, and keep `$` out of values (see the file's header).
+
+3. Build and start:
 
    ```sh
-   mkdir -p ~/.config/systemd/user
-   sed "s|/path/to/agenda|$HOME/code/agenda|g" deploy/agenda-local.service \
-     > ~/.config/systemd/user/agenda.service
-   systemctl --user daemon-reload
-   systemctl --user enable --now agenda
-   loginctl enable-linger "$USER"   # otherwise it starts only once you log in
+   docker compose up -d --build
    ```
 
-   Without systemd (e.g. macOS), run the same command by hand:
-   `.venv/bin/uvicorn config.asgi:application --host 127.0.0.1 --port 8765`.
+   The database is created on first start; the containers restart with Docker.
 
-5. Open <http://127.0.0.1:8765/> and log in. Connect Claude Code:
+4. Create your login:
 
    ```sh
-   claude mcp add --transport http --scope user agenda http://127.0.0.1:8765/mcp \
-     --header "Authorization: Bearer agd_..."
+   docker compose exec app python manage.py createsuperuser
    ```
 
-Logs: `journalctl --user -u agenda`.
+5. Create a token for Claude Code (printed once; revoke it by deleting it in the admin):
 
-### Updating
+   ```sh
+   docker compose exec app python manage.py create_token laptop
+   ```
 
-```sh
-cd ~/code/agenda
-git pull
-uv sync --frozen
-uv run manage.py migrate
-systemctl --user restart agenda
-```
+   Register it for all your projects, with `<url>` being `http://127.0.0.1:8765` locally or
+   `https://<your domain>` on a server:
 
-Installs set up before the env file moved into the checkout keep it in
-`~/.config/agenda/.env`, and their unit sets `AGENDA_ENV_FILE`. Move the file to `.env` in
-the checkout and copy the unit again (step 4), or every `manage.py` command reads a
-different config than the service.
+   ```sh
+   claude mcp add --transport http --scope user agenda <url>/mcp --header "Authorization: Bearer agd_..."
+   ```
 
-### Backup
-
-The database runs in WAL mode, so copying the file alone can lose recent writes. Use
-SQLite's online backup instead:
-
-```sh
-uv run python - ~/.local/share/agenda/db.sqlite3 ~/agenda-backup.sqlite3 <<'PY'
-import sqlite3, sys
-src = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)  # a wrong path fails
-dst = sqlite3.connect(sys.argv[2])
-src.backup(dst)
-dst.close()
-src.close()
-PY
-```
+Locally, open <http://127.0.0.1:8765/> and log in. Another port: set `AGENDA_PORT` in `.env`.
 
 ## Server
 
-Ready-made templates for the server come with the actual rollout. What the setup needs:
+After the install steps above, on the server:
 
-- **Env file:** use the "server" section of `.env.example`. Either a `.env` in the checkout,
-  mode 600 and owned by the service user, or a systemd `EnvironmentFile`.
-  - `AGENDA_ALLOWED_HOSTS` holds the exact domain: `/mcp` builds its Host check from it and rejects wildcards.
-  - `AGENDA_CSRF_TRUSTED_ORIGINS` is `https://<domain>`.
-  - Turn on the `X-Forwarded-Proto` and secure-cookie flags.
-  - Keep the database outside the checkout, for example in `/var/lib/agenda/`.
-- **Process:** run a system unit as a dedicated user. Start uvicorn on a unix socket, e.g. `--uds /run/agenda/agenda.sock` with `RuntimeDirectory=agenda`, and make the socket readable by nginx's group.
-  - Use `.venv/bin/uvicorn` here too.
-- **nginx:**
-  - Terminate HTTPS.
-  - Proxy to the socket with `Host` and `X-Forwarded-Proto` set.
-  - Serve `/static/` from `AGENDA_STATIC_ROOT` (`uv run manage.py collectstatic`).
-  - For `/mcp`, set `proxy_buffering off` and long `proxy_read_timeout`.
-- **Updating:** same steps as the local install, plus `collectstatic` before the restart.
-- **Check:** `uv run manage.py check --deploy` with the production env file.
-- **Backup:** the online backup above, run daily from a systemd timer or cron.
+1. Point the domain's DNS record (A/AAAA) at the server.
+2. Install the nginx site, with your domain in place of `agenda.example.com`:
+
+   ```sh
+   sed "s/agenda.example.com/<your domain>/" deploy/nginx-agenda.conf \
+     | sudo tee /etc/nginx/sites-available/agenda > /dev/null
+   sudo ln -s /etc/nginx/sites-available/agenda /etc/nginx/sites-enabled/agenda
+   sudo nginx -t && sudo systemctl reload nginx
+   ```
+
+3. Get the certificate; certbot adds HTTPS and the redirect from http to the site:
+
+   ```sh
+   sudo certbot --nginx -d <your domain>
+   ```
+
+4. Check the settings and open `https://<your domain>/`:
+
+   ```sh
+   docker compose exec app python manage.py check --deploy
+   ```
+
+   `AGENDA_SECURE_HSTS_SECONDS` starts at 300. Once HTTPS works, raise it to `31536000`
+   and run `docker compose up -d`.
+
+The container's port is bound to `127.0.0.1` only, so it is reachable through nginx alone.
+Docker's port publishing bypasses firewalls such as ufw, which is why it must stay that way.
+
+## Updating
+
+```sh
+git pull
+docker compose up -d --build
+```
+
+Migrations run on start. If there are any, the database is first copied to
+`backups/pre-migrate-<hash>.sqlite3`. Old images pile up; `docker image prune` removes them.
+
+## Logs
+
+```sh
+docker compose logs -f app
+```
+
+Errors, including tracebacks of 500 responses, are there. `AGENDA_LOG_LEVEL` sets the level.
+
+## Backups
+
+The `backup` container copies the database every 24 hours to
+`/data/backups/db-YYYY-MM-DD.sqlite3` in the data volume and keeps the newest 14. They live
+in the same volume as the database, so copy them elsewhere now and then:
+
+```sh
+docker compose cp backup:/data/backups ./backups
+```
+
+`docker compose down -v` deletes the volume with the database and its backups; plain
+`docker compose down` keeps it.
+
+## Restoring or moving a database
+
+To restore a backup, or to move the database of an install made before Docker:
+
+1. If the source is a live database, take an online copy first; copying the file alone can
+   miss recent writes. For the old local install on Linux (stop it afterwards with
+   `systemctl --user disable --now agenda`; its unit file then can go):
+
+   ```sh
+   uv run python - ~/.local/share/agenda/db.sqlite3 agenda-old.sqlite3 <<'PY'
+   import sqlite3, sys
+   src = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)  # a wrong path fails
+   dst = sqlite3.connect(sys.argv[2])
+   src.backup(dst)
+   dst.close()
+   src.close()
+   PY
+   ```
+
+2. Stop the containers and copy the file into the volume. Use a relative path: in
+   `C:\...` the colon is mistaken for a container name. `docker compose create` makes the
+   volume on a fresh install without starting anything.
+
+   ```sh
+   docker compose stop
+   docker compose create app
+   docker compose cp agenda-old.sqlite3 app:/data/db.sqlite3
+   ```
+
+3. The copy keeps your user's owner id, so hand it to the container's user. Leftover
+   `-wal` and `-shm` files belong to the replaced database and would be applied to the new
+   one, so they go too. Then start:
+
+   ```sh
+   docker compose run --rm --no-deps --user root app sh -c "chown app:app /data/db.sqlite3 && rm -f /data/db.sqlite3-wal /data/db.sqlite3-shm"
+   docker compose up -d
+   ```
