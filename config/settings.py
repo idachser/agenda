@@ -143,6 +143,15 @@ MAILERS = {
     },
 }
 
+SILENCED_SYSTEM_CHECKS = [
+    # The app sends no email (no password reset, ADMINS is empty), so check --deploy's
+    # demand for a production mail backend does not apply. Add one before sending any.
+    "mail.E001",
+    # Preload needs includeSubDomains on the registrable domain, which an app on a
+    # subdomain cannot set, and the preload list is close to irreversible.
+    "security.W021",
+]
+
 # Security flags are explicit rather than derived from DEBUG: DEBUG=False does not imply
 # the app sits behind the HTTPS-terminating nginx, and trusting X-Forwarded-Proto
 # without that proxy would be unsafe.
@@ -152,3 +161,4 @@ SECURE_SSL_REDIRECT = env.bool("SECURE_SSL_REDIRECT", default=False)
 SESSION_COOKIE_SECURE = env.bool("SESSION_COOKIE_SECURE", default=False)
 CSRF_COOKIE_SECURE = env.bool("CSRF_COOKIE_SECURE", default=False)
 SECURE_HSTS_SECONDS = env.int("SECURE_HSTS_SECONDS", default=0)
+SECURE_HSTS_INCLUDE_SUBDOMAINS = env.bool("SECURE_HSTS_INCLUDE_SUBDOMAINS", default=False)

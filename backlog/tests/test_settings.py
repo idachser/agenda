@@ -171,3 +171,23 @@ def test_log_level_defaults_to_info_and_reads_the_env():
     settings = load_settings(AGENDA_LOG_LEVEL=" warning ")
     assert settings.LOGGING["root"]["level"] == "WARNING"
     assert settings.LOGGING["loggers"]["django"]["level"] == "WARNING"
+
+
+def test_hsts_include_subdomains_reads_the_env():
+    assert load_settings().SECURE_HSTS_INCLUDE_SUBDOMAINS is False
+    settings = load_settings(AGENDA_SECURE_HSTS_INCLUDE_SUBDOMAINS="True")
+    assert settings.SECURE_HSTS_INCLUDE_SUBDOMAINS is True
+
+
+def test_deploy_check_passes_with_the_server_settings(settings):
+    from django.core.management import call_command
+    from django.core.management.utils import get_random_secret_key
+
+    settings.SECRET_KEY = get_random_secret_key()
+    settings.SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+    settings.SECURE_SSL_REDIRECT = True
+    settings.SESSION_COOKIE_SECURE = True
+    settings.CSRF_COOKIE_SECURE = True
+    settings.SECURE_HSTS_SECONDS = 300
+    settings.SECURE_HSTS_INCLUDE_SUBDOMAINS = True
+    call_command("check", "--deploy", "--fail-level", "WARNING")
