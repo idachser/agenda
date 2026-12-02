@@ -164,3 +164,10 @@ def test_forwarded_proto_is_trusted_only_when_enabled():
     assert not hasattr(load_settings(), "SECURE_PROXY_SSL_HEADER")
     settings = load_settings(AGENDA_USE_X_FORWARDED_PROTO="True")
     assert settings.SECURE_PROXY_SSL_HEADER == ("HTTP_X_FORWARDED_PROTO", "https")
+
+
+def test_log_level_defaults_to_info_and_reads_the_env():
+    assert load_settings().LOGGING["root"]["level"] == "INFO"
+    settings = load_settings(AGENDA_LOG_LEVEL=" warning ")
+    assert settings.LOGGING["root"]["level"] == "WARNING"
+    assert settings.LOGGING["loggers"]["django"]["level"] == "WARNING"

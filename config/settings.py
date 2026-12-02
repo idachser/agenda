@@ -122,6 +122,21 @@ STATICFILES_DIRS = [BASE_DIR / "static"]
 # The local install has no nginx in front, so uvicorn serves static files itself.
 SERVE_STATIC = env.bool("SERVE_STATIC", default=DEBUG)
 
+# Django's default console handler only runs with DEBUG=True and errors otherwise go to
+# mail_admins, so without this a 500 traceback in production is lost. One handler on root
+# covers django.request, backlog and the MCP SDK; the empty handler list on "django" drops
+# the defaults so nothing is printed twice. uvicorn configures its loggers before Django
+# loads, hence disable_existing_loggers=False.
+LOG_LEVEL = env.str("LOG_LEVEL", default="INFO").strip().upper()
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "formatters": {"plain": {"format": "%(asctime)s %(levelname)s %(name)s: %(message)s"}},
+    "handlers": {"stderr": {"class": "logging.StreamHandler", "formatter": "plain"}},
+    "root": {"handlers": ["stderr"], "level": LOG_LEVEL},
+    "loggers": {"django": {"handlers": [], "level": LOG_LEVEL, "propagate": True}},
+}
+
 MAILERS = {
     "default": {
         "BACKEND": "django.core.mail.backends.console.EmailBackend",
