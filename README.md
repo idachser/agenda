@@ -42,8 +42,19 @@ descriptions in [backlog/mcp_server.py](backlog/mcp_server.py) tell Claude when 
 
 ## claude.ai chat and iOS
 
-Not available yet. The connector calls the MCP server from Anthropic's cloud, so it needs
-the server install and OAuth, which is not built yet; it cannot reach `localhost`.
+Needs the server install with `AGENDA_PUBLIC_URL` set, because the connector calls the MCP
+server from Anthropic's cloud and cannot reach `localhost`. In claude.ai, open Settings →
+Connectors → Add custom connector and enter `https://<your domain>/mcp`. Claude registers
+itself, sends you to Agenda's login and asks you to allow access once; the connector then
+works in the chat, the desktop app and on iOS. Connected clients and their tokens are listed
+in the admin, where deleting one disconnects it.
+
+Other MCP clients with OAuth (ChatGPT, Codex, opencode, Gemini CLI) connect the same way,
+with no setup. The consent page shows where it sends you after your answer and warns when
+that is not a known app (`KNOWN_APP_DOMAINS` in `backlog/oauth/store.py`) or this computer.
+Allow only a connection you have just started yourself: anyone can register an app and send
+you a link to that page. Clients that accept a header can use a `create_token` token instead,
+as Claude Code does.
 
 ## Development
 

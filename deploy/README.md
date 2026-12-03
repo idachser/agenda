@@ -8,7 +8,7 @@ second one backs up the database once a day. The same `compose.yaml` covers both
 |-----------------------------------|------------------------|------------------------|
 | Kanban UI                         | this machine only      | from anywhere          |
 | Claude Code                       | on this machine        | on any machine         |
-| claude.ai chat and iOS connector  | no                     | yes (OAuth, step 8)    |
+| claude.ai chat and iOS connector  | no                     | yes (OAuth)            |
 
 The chat connector calls `/mcp` from Anthropic's cloud, so it needs a public HTTPS URL;
 it cannot reach `localhost`.
@@ -113,8 +113,14 @@ After the install steps above, on the server:
    `AGENDA_SECURE_HSTS_SECONDS` starts at 300. Once HTTPS works, raise it to `31536000`
    and run `docker compose up -d`.
 
+5. For the claude.ai connector, set `AGENDA_PUBLIC_URL=https://<your domain>` in `.env`,
+   run `docker compose up -d`, and add the connector as described in the main README.
+
 The nginx site limits login attempts (`/login/` and `/admin/login/`) to 5 a minute per
 address, with a burst of 5; more get `429`. Django itself has no such limit, so keep it.
+It also limits OAuth client registration (`/register`) to 10 a minute per address. After a
+change to `deploy/nginx-agenda.conf`, install it again as in step 2: deploys do not touch
+nginx.
 
 The container's port is bound to `127.0.0.1` only, so it is reachable through nginx alone.
 Docker's port publishing bypasses firewalls such as ufw, which is why it must stay that way.
