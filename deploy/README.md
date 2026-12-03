@@ -252,3 +252,37 @@ To restore a backup, or to move the database of an install made before Docker:
    docker compose run --rm --no-deps --user root app sh -c "chown app:app /data/db.sqlite3 && rm -f /data/db.sqlite3-wal /data/db.sqlite3-shm"
    docker compose up -d
    ```
+
+## Moving a local install to a server
+
+The whole database moves as one file, so the server's own database is **replaced**, not
+merged: do this on a fresh server install, before you add anything there. The server must
+run the same code version as the local install or a newer one; older databases are migrated
+on start.
+
+1. Locally, take an online copy inside the container and copy it out (use the file name the
+   first command prints):
+
+   ```sh
+   docker compose exec app python manage.py backup
+   docker compose cp app:/data/backups/db-YYYY-MM-DD.sqlite3 ./agenda.sqlite3
+   ```
+
+2. Copy `agenda.sqlite3` to the server's checkout (for example with `scp`) and follow steps 2
+   and 3 of [Restoring or moving a database](#restoring-or-moving-a-database) there, with
+   `agenda.sqlite3` in place of `agenda-old.sqlite3`.
+
+What comes along: projects, items with their keys and notes, your login and password, and
+the tokens. Login sessions don't, since the server has its own `AGENDA_SECRET_KEY`: log in
+once more.
+
+The old tokens keep working, but they now open your backlog from the internet. Delete them
+in the admin, create a new one on the server and point Claude Code at it:
+
+```sh
+docker compose exec app python manage.py create_token laptop
+claude mcp remove --scope user agenda
+claude mcp add --transport http --scope user agenda https://<your domain>/mcp --header "Authorization: Bearer agd_..."
+```
+
+Stop the local install with `docker compose stop` so nothing is written there by mistake.
