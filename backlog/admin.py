@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-from backlog.models import ApiToken, Item, Note, Project
+from backlog.models import ApiToken, Item, Note, OAuthClient, OAuthToken, Project
 
 
 @admin.register(Project)
@@ -71,3 +71,33 @@ class ApiTokenAdmin(admin.ModelAdmin):
 
     def has_change_permission(self, request, obj=None):
         return False
+
+
+class ReadOnlyAdmin(admin.ModelAdmin):
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(OAuthClient)
+class OAuthClientAdmin(ReadOnlyAdmin):
+    # Registered by Claude itself; deleting a client also revokes its tokens.
+    list_display = ["__str__", "client_id", "created_at"]
+    fields = ["name", "client_id", "created_at"]
+    readonly_fields = fields
+
+
+@admin.register(OAuthToken)
+class OAuthTokenAdmin(ReadOnlyAdmin):
+    # Deleting a token revokes it; the client then has to ask for consent again.
+    list_display = [
+        "client",
+        "created_at",
+        "access_expires_at",
+        "refresh_expires_at",
+        "replaced_at",
+    ]
+    fields = list_display + ["resource"]
+    readonly_fields = fields

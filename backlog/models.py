@@ -213,3 +213,69 @@ class ApiToken(models.Model):
 
     def __str__(self):
         return self.name
+
+
+class OAuthClient(models.Model):
+    """A client registered through OAuth dynamic client registration (the claude.ai connector)."""
+
+    client_id = models.CharField(max_length=100, unique=True, editable=False)
+    name = models.CharField(max_length=200, blank=True, editable=False)
+    # The SDK's OAuthClientInformationFull as JSON. The client secret is kept as is: the SDK
+    # compares it itself, and it is worthless without the user's consent.
+    info = models.JSONField(editable=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        verbose_name = "OAuth client"
+
+    def __str__(self):
+        return self.name or self.client_id
+
+
+class OAuthAuthorizationRequest(models.Model):
+    """An authorization waiting for the user's consent, between /authorize and the code."""
+
+    request_id = models.CharField(max_length=64, unique=True)
+    client = models.ForeignKey(OAuthClient, on_delete=models.CASCADE)
+    params = models.JSONField()
+    expires_at = models.DateTimeField()
+
+    def __str__(self):
+        return f"{self.client} · until {self.expires_at:%H:%M}"
+
+
+class OAuthCode(models.Model):
+    code_hash = models.CharField(max_length=64, unique=True)
+    client = models.ForeignKey(OAuthClient, on_delete=models.CASCADE)
+    params = models.JSONField()
+    expires_at = models.DateTimeField()
+    used_at = models.DateTimeField(null=True)
+    # What the code was exchanged for, revoked if the code is replayed.
+    token = models.ForeignKey("OAuthToken", null=True, on_delete=models.SET_NULL)
+
+    def __str__(self):
+        return f"{self.client} · until {self.expires_at:%H:%M}"
+
+
+class OAuthToken(models.Model):
+    """An access and refresh token pair; only SHA-256 hashes are stored."""
+
+    client = models.ForeignKey(OAuthClient, on_delete=models.CASCADE, related_name="tokens")
+    access_hash = models.CharField(max_length=64, unique=True, editable=False)
+    refresh_hash = models.CharField(max_length=64, unique=True, editable=False)
+    scopes = models.JSONField(default=list, editable=False)
+    resource = models.CharField(max_length=500, editable=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+    access_expires_at = models.DateTimeField(editable=False)
+    refresh_expires_at = models.DateTimeField(editable=False)
+    # Set when the refresh token was exchanged for a new pair; it stays usable for a short
+    # grace period so a retried refresh request does not lock the client out.
+    replaced_at = models.DateTimeField(null=True, editable=False)
+
+    class Meta:
+        ordering = ["-created_at"]
+        verbose_name = "OAuth token"
+
+    def __str__(self):
+        return f"{self.client} · {self.created_at:%Y-%m-%d %H:%M}"
