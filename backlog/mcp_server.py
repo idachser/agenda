@@ -7,17 +7,18 @@ services and turns the models into plain dicts, so no lazy query runs in async c
 import logging
 from typing import Annotated, Literal
 
-from asgiref.sync import sync_to_async
-from django.db import OperationalError, close_old_connections
+from django.db import OperationalError
 from mcp.server.auth.provider import AccessToken
-from mcp.server.auth.settings import AuthSettings
+from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, RevocationOptions
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
 from backlog import services
+from backlog.db import call_db
 from backlog.models import Source, Status
+from backlog.oauth.provider import AgendaOAuthProvider
 
 logger = logging.getLogger(__name__)
 
@@ -55,24 +56,9 @@ def _is_lock_error(exc):
     return "database is locked" in message or "database is busy" in message
 
 
-def _with_connections(fn, *args, **kwargs):
-    # These calls are not Django requests, so nothing else closes stale connections here.
-    close_old_connections()
-    try:
-        return fn(*args, **kwargs)
-    finally:
-        close_old_connections()
-
-
-async def _db(fn, *args, **kwargs):
-    # One shared thread: concurrent MCP writes queue here instead of contending for the
-    # SQLite write lock.
-    return await sync_to_async(_with_connections, thread_sensitive=True)(fn, *args, **kwargs)
-
-
 async def _call(fn, *args, **kwargs):
     try:
-        return await _db(fn, *args, **kwargs)
+        return await call_db(fn, *args, **kwargs)
     except services.ServiceError as exc:
         raise ToolError(str(exc)) from exc
     except OperationalError as exc:
@@ -88,19 +74,53 @@ class ApiTokenVerifier:
     async def verify_token(self, token: str) -> AccessToken | None:
         # A locked database raises here and becomes a 500: a false 401 would make the client
         # drop credentials that are still valid.
-        api_token = await _db(services.authenticate_token, token)
+        api_token = await call_db(services.authenticate_token, token)
         if api_token is None:
             return None
         return AccessToken(token=token, client_id=f"api-token:{api_token.name}", scopes=[])
 
 
-server = MCPServer(
-    name="agenda",
-    instructions=INSTRUCTIONS,
-    token_verifier=ApiTokenVerifier(),
-    # The SDK requires an issuer but only uses it once there is an OAuth server (step 8).
-    auth=AuthSettings(issuer_url="http://localhost", resource_server_url=None),
-)
+_TOOLS = []
+
+
+def _tool(annotations):
+    def register(fn):
+        _TOOLS.append((fn, annotations))
+        return fn
+
+    return register
+
+
+def build_server(public_url=""):
+    """The MCP server; with a public URL it is also the OAuth server for claude.ai.
+
+    Without one, only tokens from create_token are accepted.
+    """
+    if public_url:
+        provider = AgendaOAuthProvider(public_url)
+        server = MCPServer(
+            name="agenda",
+            instructions=INSTRUCTIONS,
+            auth_server_provider=provider,
+            auth=AuthSettings(
+                issuer_url=public_url,
+                resource_server_url=provider.resource,
+                validate_token_resource=True,
+                client_registration_options=ClientRegistrationOptions(enabled=True),
+                revocation_options=RevocationOptions(enabled=False),
+            ),
+        )
+    else:
+        server = MCPServer(
+            name="agenda",
+            instructions=INSTRUCTIONS,
+            token_verifier=ApiTokenVerifier(),
+            # The SDK requires an issuer even without an OAuth server; nothing uses it here.
+            auth=AuthSettings(issuer_url="http://localhost", resource_server_url=None),
+        )
+    for fn, annotations in _TOOLS:
+        server.add_tool(fn, annotations=annotations)
+    return server
 
 
 def _compact(item):
@@ -133,7 +153,7 @@ def _list_projects():
     }
 
 
-@server.tool(annotations=READ_ONLY)
+@_tool(READ_ONLY)
 async def list_projects() -> dict:
     """List the active projects with their slug, name, description and item key prefix.
 
@@ -148,7 +168,7 @@ def _create_project(name, description, slug):
     return {"slug": project.slug, "name": project.name, "key_prefix": project.key_prefix}
 
 
-@server.tool(annotations=ADDITIVE)
+@_tool(ADDITIVE)
 async def create_project(
     name: Annotated[str, Field(description="Human-readable project name.")],
     description: Annotated[str, Field(description="What the project is about.")] = "",
@@ -181,7 +201,7 @@ def _add_item(project, title, summary, type, priority, source, source_ref):
     return _compact(item)
 
 
-@server.tool(annotations=ADDITIVE)
+@_tool(ADDITIVE)
 async def add_item(
     project: ProjectSlug,
     title: Annotated[str, Field(description="Short, specific title (max 200 characters).")],
@@ -234,7 +254,7 @@ def _list_items(project, status, type, waiting_for_me, limit):
     return {"items": [_compact(item) for item in rows[:limit]], "truncated": len(rows) > limit}
 
 
-@server.tool(annotations=READ_ONLY)
+@_tool(READ_ONLY)
 async def list_items(
     project: OptionalProject = None,
     status: Annotated[
@@ -260,7 +280,7 @@ def _search_items(query, project, limit):
     return {"items": [_compact(item) for item in services.search_items(query, project, limit)]}
 
 
-@server.tool(annotations=READ_ONLY)
+@_tool(READ_ONLY)
 async def search_items(
     query: Annotated[
         str, Field(description="Words that must all appear in the title, summary or key.")
@@ -301,7 +321,7 @@ def _get_item(key):
     }
 
 
-@server.tool(annotations=READ_ONLY)
+@_tool(READ_ONLY)
 async def get_item(key: Key) -> dict:
     """Get one item with all fields: summary, priority, source, dates and its notes.
 
@@ -314,7 +334,7 @@ def _update_item(key, changes):
     return _compact(services.update_item(key, **changes))
 
 
-@server.tool(annotations=OVERWRITING)
+@_tool(OVERWRITING)
 async def update_item(
     key: Key,
     status: Annotated[StatusArg | None, Field(description="Move to this column.")] = None,
@@ -359,7 +379,7 @@ def _add_note(key, text):
     return _compact(note.item)
 
 
-@server.tool(annotations=ADDITIVE)
+@_tool(ADDITIVE)
 async def add_note(
     key: Key,
     text: Annotated[str, Field(description="The note: progress, a decision, a finding.")],

@@ -179,6 +179,8 @@ def test_hsts_include_subdomains_reads_the_env():
     assert settings.SECURE_HSTS_INCLUDE_SUBDOMAINS is True
 
 
+# JSONField's system check asks the database whether it supports JSON.
+@pytest.mark.django_db
 def test_deploy_check_passes_with_the_server_settings(settings):
     from django.core.management import call_command
     from django.core.management.utils import get_random_secret_key
@@ -191,3 +193,52 @@ def test_deploy_check_passes_with_the_server_settings(settings):
     settings.SECURE_HSTS_SECONDS = 300
     settings.SECURE_HSTS_INCLUDE_SUBDOMAINS = True
     call_command("check", "--deploy", "--fail-level", "WARNING")
+
+
+def test_public_url_is_off_by_default():
+    assert load_settings().PUBLIC_URL == ""
+
+
+def test_public_url_drops_a_trailing_slash():
+    settings = load_settings(
+        AGENDA_PUBLIC_URL="https://agenda.example.com/", AGENDA_ALLOWED_HOSTS="agenda.example.com"
+    )
+    assert settings.PUBLIC_URL == "https://agenda.example.com"
+
+
+@pytest.mark.parametrize(
+    ("value", "env", "message"),
+    [
+        ("agenda.example.com", {}, "like https://host"),
+        ("https://agenda.example.com/agenda", {}, "must not have a path"),
+        ("http://agenda.example.com", {}, "must use https"),
+        ("http://agenda.example.com", {"AGENDA_DEBUG": "True"}, "must use https"),
+        ("https://other.example.com", {}, "must be in AGENDA_ALLOWED_HOSTS"),
+    ],
+)
+def test_public_url_is_checked(value, env, message):
+    with pytest.raises(ImproperlyConfigured, match=message):
+        load_settings(AGENDA_PUBLIC_URL=value, AGENDA_ALLOWED_HOSTS="agenda.example.com", **env)
+
+
+@pytest.mark.parametrize("value", ["https://Agenda.Example.com", "HTTPS://agenda.example.com:443/"])
+def test_public_url_is_canonical(value):
+    settings = load_settings(AGENDA_PUBLIC_URL=value, AGENDA_ALLOWED_HOSTS="Agenda.example.com")
+    assert settings.PUBLIC_URL == "https://agenda.example.com"
+
+
+def test_public_url_keeps_another_port():
+    settings = load_settings(
+        AGENDA_PUBLIC_URL="https://agenda.example.com:8443",
+        AGENDA_ALLOWED_HOSTS="agenda.example.com",
+    )
+    assert settings.PUBLIC_URL == "https://agenda.example.com:8443"
+
+
+def test_public_url_may_use_http_in_debug():
+    settings = load_settings(
+        AGENDA_PUBLIC_URL="http://localhost:8765",
+        AGENDA_DEBUG="True",
+        AGENDA_ALLOWED_HOSTS="localhost",
+    )
+    assert settings.PUBLIC_URL == "http://localhost:8765"

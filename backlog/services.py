@@ -70,7 +70,7 @@ _STATUS_ORDER = Case(
 )
 
 
-def _mutation(func):
+def mutation(func):
     # One transaction from the first read to the last write: with SQLite in IMMEDIATE mode
     # it takes the write lock up front, so nothing read here can go stale before saving.
     # This relies on IMMEDIATE; on Postgres the reads would need select_for_update.
@@ -226,7 +226,7 @@ def get_project(slug):
     return _get_project(slug)
 
 
-@_mutation
+@mutation
 def create_project(name, description="", slug=None, color=None):
     name = _text(name, "name", required=True)
     description = _text(description, "description", required=False)
@@ -251,7 +251,7 @@ def create_project(name, description="", slug=None, color=None):
 # --- items ---
 
 
-@_mutation
+@mutation
 def add_item(project, title, summary, type, priority=None, source=Source.UI, source_ref=""):
     project = _get_project(project)
     if project.archived:
@@ -276,7 +276,7 @@ def get_item(key):
     return _get_item(key, Item.objects.select_related("project").prefetch_related("notes"))
 
 
-@_mutation
+@mutation
 def update_item(
     key,
     *,
@@ -312,7 +312,7 @@ def update_item(
     return item
 
 
-@_mutation
+@mutation
 def move_item(key, status, before_key=None):
     """Move an item into a status column, right before `before_key` or to the end.
 
@@ -454,7 +454,7 @@ def sidebar():
 # --- notes ---
 
 
-@_mutation
+@mutation
 def add_note(key, text, author=Author.ME):
     item = _get_item(key)
     note = Note(
@@ -471,11 +471,11 @@ def add_note(key, text, author=Author.ME):
 # --- API tokens ---
 
 
-def _hash_token(raw):
+def hash_token(raw):
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
-@_mutation
+@mutation
 def create_api_token(name):
     """Create a token and return it with the raw value, which is not stored anywhere."""
     name = _text(name, "name", required=True)
@@ -484,7 +484,7 @@ def create_api_token(name):
     # 256 random bits: a plain SHA-256 is enough, a slow password hash would only add
     # latency to every MCP request.
     raw = TOKEN_PREFIX + secrets.token_urlsafe(32)
-    token = ApiToken(name=name, token_hash=_hash_token(raw))
+    token = ApiToken(name=name, token_hash=hash_token(raw))
     # The name was checked above; a random hash does not collide.
     _validate(token, validate_unique=False)
     token.save()
@@ -497,7 +497,7 @@ def authenticate_token(raw):
         return None
     # The SDK cuts exactly "Bearer " off the header, so extra spaces reach us.
     raw = raw.strip()
-    token = ApiToken.objects.filter(token_hash=_hash_token(raw)).first()
+    token = ApiToken.objects.filter(token_hash=hash_token(raw)).first()
     if token is None:
         return None
     now = timezone.now()

@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import environ
 from django.core.exceptions import ImproperlyConfigured
@@ -40,6 +41,31 @@ if not SECRET_KEY:
 DEBUG = env.bool("DEBUG", default=False)
 ALLOWED_HOSTS = env.list("ALLOWED_HOSTS", default=[])
 CSRF_TRUSTED_ORIGINS = env.list("CSRF_TRUSTED_ORIGINS", default=[])
+
+# The public address of the server install, e.g. https://agenda.example.com. Setting it turns
+# on OAuth for the claude.ai connector: Claude receives URLs built from it, and the token
+# resource is PUBLIC_URL + "/mcp", which must equal the URL entered in Claude exactly.
+PUBLIC_URL = env.str("PUBLIC_URL", default="").strip().rstrip("/")
+if PUBLIC_URL:
+    _public = urlsplit(PUBLIC_URL)
+    if _public.scheme not in ("http", "https") or not _public.hostname:
+        raise ImproperlyConfigured(f"{ENV_PREFIX}PUBLIC_URL must be like https://host")
+    if _public.path or _public.query or _public.fragment:
+        raise ImproperlyConfigured(f"{ENV_PREFIX}PUBLIC_URL must not have a path")
+    # The SDK refuses an http issuer on any other host.
+    if _public.scheme != "https" and not (DEBUG and _public.hostname in ("localhost", "127.0.0.1")):
+        raise ImproperlyConfigured(
+            f"{ENV_PREFIX}PUBLIC_URL must use https (http only for localhost in DEBUG)"
+        )
+    if _public.hostname not in [host.lower() for host in ALLOWED_HOSTS]:
+        raise ImproperlyConfigured(
+            f"The host of {ENV_PREFIX}PUBLIC_URL must be in {ENV_PREFIX}ALLOWED_HOSTS"
+        )
+    # Canonical form (lowercase host, no default port): the issuer and the resource are
+    # compared with what Claude derives from the URL entered there.
+    _default_port = 80 if _public.scheme == "http" else 443
+    _port = "" if _public.port in (None, _default_port) else f":{_public.port}"
+    PUBLIC_URL = f"{_public.scheme}://{_public.hostname}{_port}"
 
 INSTALLED_APPS = [
     "django.contrib.admin",

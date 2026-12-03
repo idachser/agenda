@@ -12,9 +12,17 @@ from django.contrib.staticfiles.handlers import ASGIStaticFilesHandler  # noqa: 
 from django.core.exceptions import ImproperlyConfigured  # noqa: E402
 from mcp.server.transport_security import TransportSecuritySettings  # noqa: E402
 
-from backlog.mcp_server import server  # noqa: E402
+from backlog.mcp_server import build_server  # noqa: E402
 
 MCP_PATH = "/mcp"
+# Served by the MCP SDK when OAuth is on (settings.PUBLIC_URL); /oauth/consent/ stays Django's.
+OAUTH_PATHS = {
+    "/.well-known/oauth-authorization-server",
+    f"/.well-known/oauth-protected-resource{MCP_PATH}",
+    "/authorize",
+    "/token",
+    "/register",
+}
 
 
 def mcp_transport_security():
@@ -42,19 +50,21 @@ def mcp_transport_security():
 
 
 def build_application():
-    """Route /mcp to the MCP server and everything else to Django.
+    """Route /mcp and the OAuth endpoints to the MCP server and everything else to Django.
 
     Each call builds a fresh MCP app, because its session manager can run only once.
     """
     django_app = (
         ASGIStaticFilesHandler(django_application) if settings.SERVE_STATIC else django_application
     )
-    mcp_application = server.streamable_http_app(
+    mcp_application = build_server(settings.PUBLIC_URL).streamable_http_app(
         streamable_http_path=MCP_PATH,
         stateless_http=True,
         json_response=True,
         transport_security=mcp_transport_security(),
     )
+
+    oauth = bool(settings.PUBLIC_URL)
 
     async def application(scope, receive, send):
         # Django's handler rejects lifespan; the MCP app needs it to start its session manager.
@@ -63,6 +73,8 @@ def build_application():
         elif scope["type"] == "http" and scope["path"] in (MCP_PATH, f"{MCP_PATH}/"):
             # The SDK only routes the path without a slash.
             scope = {**scope, "path": MCP_PATH, "raw_path": MCP_PATH.encode()}
+            await mcp_application(scope, receive, send)
+        elif scope["type"] == "http" and oauth and scope["path"] in OAUTH_PATHS:
             await mcp_application(scope, receive, send)
         else:
             await django_app(scope, receive, send)

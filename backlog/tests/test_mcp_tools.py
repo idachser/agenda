@@ -6,7 +6,7 @@ from django.db import OperationalError
 from mcp import Client
 
 from backlog import services
-from backlog.mcp_server import server
+from backlog.mcp_server import build_server
 from backlog.models import Item, Note, Status
 
 # sync_to_async runs the ORM on its own thread, which cannot see data inside the test's
@@ -32,7 +32,7 @@ def anyio_backend():
 
 @pytest.fixture
 async def client():
-    async with Client(server) as client:
+    async with Client(build_server()) as client:
         yield client
 
 

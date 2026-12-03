@@ -5,7 +5,7 @@ from urllib.parse import urlsplit
 
 from django.contrib.auth.decorators import login_required as django_login_required
 from django.contrib.auth.views import redirect_to_login
-from django.http import Http404, HttpResponse, HttpResponseBadRequest
+from django.http import Http404, HttpResponse, HttpResponseBadRequest, HttpResponseRedirect
 from django.shortcuts import redirect, render
 from django.urls import reverse
 from django.utils.http import url_has_allowed_host_and_scheme, urlencode
@@ -14,6 +14,7 @@ from django.views.decorators.http import require_GET, require_http_methods, requ
 from backlog import services
 from backlog.forms import ItemCreateForm, ItemEditForm, NoteForm, ProjectCreateForm
 from backlog.models import Author, Source
+from backlog.oauth import store
 
 
 def login_required(view):
@@ -240,3 +241,26 @@ def project_create(request):
     else:
         form = ProjectCreateForm()
     return render(request, "backlog/project_new.html", {"form": form}, status=status)
+
+
+@login_required
+@require_http_methods(["GET", "POST"])
+def oauth_consent(request, request_id):
+    """Let the user approve or deny an OAuth client (the claude.ai connector)."""
+    pending = store.get_authorization_request(request_id)
+    if pending is None:
+        return render(request, "backlog/oauth_consent.html", {"pending": None}, status=404)
+    if request.method == "POST":
+        approve = request.POST.get("decision") == "approve"
+        try:
+            url = store.resolve_authorization_request(request_id, approve)
+        except services.NotFound:
+            return render(request, "backlog/oauth_consent.html", {"pending": None}, status=404)
+        return HttpResponseRedirect(url)
+    context = {
+        "pending": pending,
+        "client_name": pending.client.name or pending.client.client_id,
+        "redirect_host": urlsplit(pending.params["redirect_uri"]).netloc,
+        "known_app": store.known_app(pending.params["redirect_uri"]),
+    }
+    return render(request, "backlog/oauth_consent.html", context)
