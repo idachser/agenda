@@ -30,6 +30,12 @@ user as a Kanban board with the columns backlog, ready, running, review, done.
 - Projects are addressed by slug; call list_projects to see them.
 - Before add_item, always call search_items to avoid duplicates. If a matching item \
 exists, extend it with add_note or update_item instead of adding a new one.
+- Keep the item's card current while you work on it, so the board shows where things \
+stand: once its open questions are settled and the plan agreed, move it to ready; when \
+implementation starts, to running; when the work is done and waits for the user's check, \
+to review; when it is finished (e.g. committed and deployed, or the user says so), to \
+done. While you wait for a decision of the user, set waiting_for_me and clear it once \
+answered. Keep work_state on the current step, and add a short note at each move.
 - Item keys look like BLOG-12. Responses are compact; call get_item for the summary and \
 notes of one item."""
 
@@ -365,9 +371,10 @@ async def update_item(
 ) -> dict:
     """Change an item. Omitted fields stay unchanged.
 
-    Move the status when work really starts (running), is ready for the user to check
-    (review) or is finished (done). The summary is replaced as a whole: to record progress
-    or a decision, prefer add_note. work_state is a one-line note on where the work stands.
+    Move the status when the item is clarified and can start (ready), when work really
+    starts (running), is ready for the user to check (review) or is finished (done). The
+    summary is replaced as a whole: to record progress or a decision, prefer add_note.
+    work_state is a one-line note on where the work stands.
     Returns the compact item.
     """
     changes = {
