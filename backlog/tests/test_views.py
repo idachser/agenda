@@ -117,7 +117,7 @@ def test_board_shows_columns_counts_and_cards(ui, blog):
     assert '<span class="count" id="count-backlog">1</span>' in content
     assert item.key in content and "Write post" in content
     assert "--project: #112233" in content
-    assert ">Chat<" in content
+    assert 'aria-label="Chat"' in content and "#icon-src-chat" in content
 
 
 def test_board_filters_by_project_and_waiting(ui, blog):
@@ -598,3 +598,34 @@ def test_work_state_key_pattern_costs_one_query_in_total(ui, blog, django_assert
     assert len(with_state) == len(plain) + 1
     with django_assert_num_queries(len(with_state)):
         ui.get("/")
+
+
+@pytest.mark.parametrize(
+    ("source", "label"),
+    [
+        (Source.CHAT, "Chat"),
+        (Source.CLAUDE_CODE, Source.CLAUDE_CODE.label),
+        (Source.UI, Source.UI.label),
+    ],
+)
+def test_card_shows_source_icon(ui, blog, source, label):
+    add(source=source)
+    content = ui.get("/").content.decode()
+    assert f'<use href="#icon-src-{source.value}"/>' in content
+    assert f'aria-label="{label}"' in content
+
+
+def test_done_rest_partial_renders_source_icon(ui, blog):
+    items = [add(f"Done {n}", source=Source.CLAUDE_CODE) for n in range(services.DONE_LIMIT + 1)]
+    for item in items:
+        services.update_item(item.key, status="done")
+    last = keys("done")[services.DONE_LIMIT]
+    content = ui.get(f"/board/done/?from={last}", **HTMX).content.decode()
+    assert '<use href="#icon-src-claude_code"/>' in content
+
+
+def test_item_page_shows_source_icon_and_label(ui, blog):
+    item = add(source=Source.CLAUDE_CODE)
+    content = ui.get(f"/items/{item.key}/").content.decode()
+    assert '<use href="#icon-src-claude_code"/>' in content
+    assert Source.CLAUDE_CODE.label in content

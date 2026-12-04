@@ -12,7 +12,7 @@
   </header>
   <dl class="facts">
     {% if item.work_state %}<dt>Work state</dt><dd>{{ item.work_state|link_keys:key_pattern }}</dd>{% endif %}
-    <dt>Source</dt><dd>{{ item.get_source_display }}{% if item.source_ref %} · {{ item.source_ref }}{% endif %}</dd>
+    <dt>Source</dt><dd><svg class="source-icon inline" aria-hidden="true" focusable="false"><use href="#icon-src-{{ item.source }}"/></svg> {{ item.get_source_display }}{% if item.source_ref %} · {{ item.source_ref }}{% endif %}</dd>
     <dt>Created</dt><dd>{{ item.created_at|date:"Y-m-d H:i" }}</dd>
     <dt>Updated</dt><dd>{{ item.updated_at|date:"Y-m-d H:i" }}</dd>
     {% if item.done_at %}<dt>Done</dt><dd>{{ item.done_at|date:"Y-m-d H:i" }}</dd>{% endif %}

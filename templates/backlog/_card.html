@@ -9,6 +9,6 @@
   <div class="card-foot">
     {% if item.waiting_for_me %}<span class="badge waiting">waiting</span>{% endif %}
     {% if not current_project %}<span class="project-name">{{ item.project.name }}</span>{% endif %}
-    {% if item.source != "ui" %}<span class="source">{{ item.get_source_display }}</span>{% endif %}
+    <svg class="source-icon" role="img" aria-label="{{ item.get_source_display }}"><title>{{ item.get_source_display }}</title><use href="#icon-src-{{ item.source }}"/></svg>
   </div>
 </div>
