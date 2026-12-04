@@ -7,30 +7,40 @@
     <summary>{% if current_project %}{{ current_project.name }}{% elif waiting %}Waiting for you{% else %}All projects{% endif %}</summary>
     {% include "backlog/_sidebar_nav.html" %}
   </details>
-  <main class="board" id="board"
-        data-move-url="{% url 'item_move' '__KEY__' %}"
-        data-project="{{ current_project.slug|default:'' }}"
-        data-waiting="{% if waiting %}1{% endif %}">
-    {% for column in columns %}
-      <section class="column" data-status="{{ column.status }}">
-        <header class="column-head">
-          <h2>{{ column.label }}</h2>
-          <span class="count" id="count-{{ column.status }}">{{ column.count }}</span>
-          {% if column.status == "backlog" and not current_project.archived %}
-            <a class="add" title="New item" href="{% url 'item_create' %}?{% if current_project %}project={{ current_project.slug|urlencode }}&amp;{% endif %}next={{ board_url|urlencode }}">+</a>
+  <main class="board-area">
+    <div class="board" id="board"
+         data-move-url="{% url 'item_move' '__KEY__' %}"
+         data-project="{{ current_project.slug|default:'' }}"
+         data-waiting="{% if waiting %}1{% endif %}">
+      {% for column in columns %}
+        <section class="column" data-status="{{ column.status }}">
+          <header class="column-head">
+            <h2>{{ column.label }}</h2>
+            <span class="count" id="count-{{ column.status }}">{{ column.count }}</span>
+            {% if column.status == "backlog" and not current_project.archived %}
+              <a class="add" title="New item" href="{% url 'item_create' %}?{% if current_project %}project={{ current_project.slug|urlencode }}&amp;{% endif %}next={{ board_url|urlencode }}">+</a>
+            {% endif %}
+          </header>
+          <div class="cards" data-status="{{ column.status }}">
+            {% for item in column.items %}{% include "backlog/_card.html" %}{% endfor %}
+          </div>
+          {% if column.more %}
+            <button class="more" type="button" data-next-key="{{ column.next_key }}"
+                    hx-get="{% url 'done_rest' %}?from={{ column.next_key|urlencode }}{% if filter_query %}&amp;{{ filter_query }}{% endif %}"
+                    hx-target="previous .cards" hx-swap="beforeend"
+                    hx-on::after-request="if (event.detail.successful) this.remove()">Show <span class="more-count">{{ column.more }}</span> more</button>
           {% endif %}
-        </header>
-        <div class="cards" data-status="{{ column.status }}">
-          {% for item in column.items %}{% include "backlog/_card.html" %}{% endfor %}
-        </div>
-        {% if column.more %}
-          <button class="more" type="button" data-next-key="{{ column.next_key }}"
-                  hx-get="{% url 'done_rest' %}?from={{ column.next_key|urlencode }}{% if filter_query %}&amp;{{ filter_query }}{% endif %}"
-                  hx-target="previous .cards" hx-swap="beforeend"
-                  hx-on::after-request="if (event.detail.successful) this.remove()">Show <span class="more-count">{{ column.more }}</span> more</button>
-        {% endif %}
-      </section>
-    {% endfor %}
+        </section>
+      {% endfor %}
+    </div>
+    {% if current_project.description %}
+      <div class="project-info">
+        <section class="project-section">
+          <h2>Description</h2>
+          <p class="project-description">{{ current_project.description|linebreaksbr }}</p>
+        </section>
+      </div>
+    {% endif %}
   </main>
 </div>
 {% endblock %}

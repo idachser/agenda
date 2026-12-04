@@ -174,6 +174,22 @@ def test_done_rest_applies_the_filters(ui, blog):
     assert rest.count('class="card"') == 2 and "BLOG-" not in rest
 
 
+def test_project_board_shows_description_below_the_columns(ui):
+    services.create_project("Shop", description="Line one\nLine two <b>x</b>")
+    content = ui.get("/?project=shop").content.decode()
+    assert "Line one<br>Line two &lt;b&gt;x&lt;/b&gt;" in content
+    assert "<b>x</b>" not in content
+    assert content.index("Line one") > content.rindex('data-status="done"')
+    assert 'class="project-info"' in ui.get("/?project=shop&waiting=1").content.decode()
+
+
+def test_board_without_description_has_no_project_info(ui, blog):
+    services.create_project("Shop", description="About the shop")
+    assert 'class="project-info"' not in ui.get("/?project=django-blog").content.decode()
+    assert 'class="project-info"' not in ui.get("/").content.decode()
+    assert 'class="project-info"' not in ui.get("/?waiting=1").content.decode()
+
+
 def test_archived_project_board_has_no_add_link(ui, blog):
     Project.objects.filter(pk=blog.pk).update(archived=True)
     content = ui.get("/?project=django-blog").content.decode()
