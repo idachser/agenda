@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% load backlog_tags %}
 {% block title %}{{ item.key }} {{ item.title }} · Agenda{% endblock %}
 {% block body %}
 <main class="page" style="--project: {{ item.project.color }}">
@@ -10,6 +11,7 @@
     <h1>{{ item.title }}</h1>
   </header>
   <dl class="facts">
+    {% if item.work_state %}<dt>Work state</dt><dd>{{ item.work_state|link_keys:key_pattern }}</dd>{% endif %}
     <dt>Source</dt><dd>{{ item.get_source_display }}{% if item.source_ref %} · {{ item.source_ref }}{% endif %}</dd>
     <dt>Created</dt><dd>{{ item.created_at|date:"Y-m-d H:i" }}</dd>
     <dt>Updated</dt><dd>{{ item.updated_at|date:"Y-m-d H:i" }}</dd>
@@ -29,6 +31,7 @@
         {% include "backlog/_field.html" with field=form.status %}
         {% include "backlog/_field.html" with field=form.priority %}
       </div>
+      {% include "backlog/_field.html" with field=form.work_state %}
       <label class="check">{{ form.waiting_for_me }} {{ form.waiting_for_me.label }}</label>
       <button class="button primary" type="submit">Save</button>
     </form>

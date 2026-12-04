@@ -189,6 +189,7 @@ def _edit_initial(item):
         "status": item.status,
         "priority": item.priority,
         "waiting_for_me": item.waiting_for_me,
+        "work_state": item.work_state,
     }
 
 

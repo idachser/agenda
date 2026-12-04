@@ -30,6 +30,9 @@ class ItemEditForm(forms.Form):
     waiting_for_me = forms.BooleanField(
         required=False, show_hidden_initial=True, label="Waiting for me"
     )
+    work_state = forms.CharField(
+        max_length=80, required=False, show_hidden_initial=True, label="Work state"
+    )
 
 
 class ItemCreateForm(forms.Form):

@@ -285,6 +285,7 @@ def edit(item, **changes):
     """POST data as the browser sends it, with the hidden initial values of the form."""
     data = {"title": item.title, "summary": item.summary, "status": item.status}
     data["priority"] = "" if item.priority is None else str(item.priority)
+    data["work_state"] = item.work_state
     initial = {f"initial-{name}": value for name, value in data.items()}
     if item.waiting_for_me:
         data["waiting_for_me"] = initial["initial-waiting_for_me"] = "on"
@@ -459,3 +460,141 @@ def test_new_project_links(ui):
     assert 'href="/projects/new/"' in ui.get("/items/new/").content.decode()
     services.create_project("Shop")
     assert 'href="/projects/new/" title="New project"' in ui.get("/").content.decode()
+
+
+# --- work state ---
+
+
+def test_edit_saves_only_work_state(ui, blog):
+    item = add()
+    response = ui.post(f"/items/{item.key}/", edit(item, work_state="waiting for merge"))
+    assert response.status_code == 302
+    item.refresh_from_db()
+    assert (item.work_state, item.title, item.status) == (
+        "waiting for merge",
+        "Something",
+        "backlog",
+    )
+
+
+def test_edit_keeps_work_state_changed_meanwhile(ui, blog):
+    item = add()
+    stale = edit(item, title="Renamed")
+    services.update_item(item.key, work_state="by Claude")
+    assert ui.post(f"/items/{item.key}/", stale).status_code == 302
+    item.refresh_from_db()
+    assert (item.title, item.work_state) == ("Renamed", "by Claude")
+
+
+def test_edit_rejects_long_work_state(ui, blog):
+    item = add()
+    assert ui.post(f"/items/{item.key}/", edit(item, work_state="x" * 81)).status_code == 400
+
+
+def test_edit_rejects_work_state_on_done_item(ui, blog):
+    item = add()
+    services.update_item(item.key, status="done")
+    item.refresh_from_db()
+    response = ui.post(f"/items/{item.key}/", edit(item, work_state="x"))
+    assert response.status_code == 400
+    assert "done item has no work state" in response.content.decode()
+
+
+def test_card_shows_work_state_with_key_links(ui, blog):
+    item = add()
+    services.update_item(item.key, work_state="waiting for BLOG-7")
+    content = ui.get("/").content.decode()
+    assert (
+        '<div class="work-state">waiting for '
+        '<a href="/items/BLOG-7/" draggable="false">BLOG-7</a></div>'
+    ) in content
+
+
+def test_card_without_work_state_has_no_line(ui, blog):
+    add()
+    assert 'class="work-state"' not in ui.get("/").content.decode()
+
+
+def test_done_rest_partial_renders_work_state(ui, blog):
+    items = [add(f"Done {n}") for n in range(services.DONE_LIMIT + 1)]
+    for item in items:
+        services.update_item(item.key, status="done")
+    Item.objects.update(work_state="legacy BLOG-1")
+    last = keys("done")[services.DONE_LIMIT]
+    content = ui.get(f"/board/done/?from={last}", **HTMX).content.decode()
+    assert '<a href="/items/BLOG-1/" draggable="false">BLOG-1</a>' in content
+
+
+def test_item_page_shows_work_state(ui, blog):
+    item = add()
+    services.update_item(item.key, work_state="<b>x</b> & BLOG-1")
+    content = ui.get(f"/items/{item.key}/").content.decode()
+    assert "<dt>Work state</dt>" in content
+    assert "&lt;b&gt;x&lt;/b&gt; &amp; " in content
+    assert '<a href="/items/BLOG-1/" draggable="false">BLOG-1</a>' in content
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("<script>BLOG-1</script>", "&lt;script&gt;{L}&lt;/script&gt;"),
+        ("a & BLOG-1", "a &amp; {L}"),
+        ("(BLOG-1)", "({L})"),
+        ("UTF-8 and PR-45", "UTF-8 and PR-45"),
+        ("blog-1", "blog-1"),
+        ("XBLOG-1", "XBLOG-1"),
+        ("BLOG-1x", "BLOG-1x"),
+        ("X-BLOG-1", "X-BLOG-1"),
+        ("BLOG-1-2", "BLOG-1-2"),
+        ("BLOG2-1", "BLOG2-1"),
+        ("BLOG-1.", "{L}."),
+        ("BLOG-01", '<a href="/items/BLOG-01/" draggable="false">BLOG-01</a>'),
+        ("BLOG-1, BLOG-2", "{L}, " + '<a href="/items/BLOG-2/" draggable="false">BLOG-2</a>'),
+    ],
+)
+def test_link_keys(blog, text, expected):
+    from backlog.context_processors import key_pattern
+    from backlog.templatetags.backlog_tags import link_keys
+
+    link = '<a href="/items/BLOG-1/" draggable="false">BLOG-1</a>'
+    result = link_keys(text, key_pattern(None)["key_pattern"])
+    assert result == expected.replace("{L}", link)
+
+
+def test_link_keys_without_projects_only_escapes(db):
+    from backlog.context_processors import key_pattern
+    from backlog.templatetags.backlog_tags import link_keys
+
+    assert link_keys("<i> BLOG-1", key_pattern(None)["key_pattern"]) == "&lt;i&gt; BLOG-1"
+
+
+def test_link_keys_without_pattern_escapes_the_text():
+    from backlog.templatetags.backlog_tags import link_keys
+
+    assert link_keys("<i> BLOG-1", "") == "&lt;i&gt; BLOG-1"
+
+
+def test_link_keys_links_keys_of_archived_projects(ui, blog):
+    add()
+    Project.objects.update(archived=True)
+    from backlog.context_processors import key_pattern
+    from backlog.templatetags.backlog_tags import link_keys
+
+    assert 'href="/items/BLOG-1/"' in link_keys("BLOG-1", key_pattern(None)["key_pattern"])
+
+
+def test_work_state_key_pattern_costs_one_query_in_total(ui, blog, django_assert_num_queries):
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+
+    for n in range(3):
+        add(f"Plain {n}")
+    with CaptureQueriesContext(connection) as plain:
+        ui.get("/")
+    for item in Item.objects.all():
+        services.update_item(item.key, work_state="waiting for BLOG-1")
+    with CaptureQueriesContext(connection) as with_state:
+        ui.get("/")
+    assert len(with_state) == len(plain) + 1
+    with django_assert_num_queries(len(with_state)):
+        ui.get("/")

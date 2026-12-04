@@ -1,10 +1,11 @@
-<div class="card" data-key="{{ item.key }}" style="--project: {{ item.project.color }}">
+{% load backlog_tags %}<div class="card" data-key="{{ item.key }}" style="--project: {{ item.project.color }}">
   <div class="card-meta">
     <svg class="type-icon type-{{ item.type }}" role="img" aria-label="{{ item.get_type_display }}"><title>{{ item.get_type_display }}</title><use href="#icon-{{ item.type }}"/></svg>
     <span class="key">{{ item.key }}</span>
     {% if item.priority %}<span class="priority priority-{{ item.priority }}" title="Priority: {{ item.get_priority_display }}">P{{ item.priority }}</span>{% endif %}
   </div>
   <a class="card-title" href="{% url 'item_detail' item.key %}" draggable="false">{{ item.title }}</a>
+  {% if item.work_state %}<div class="work-state">{{ item.work_state|link_keys:key_pattern }}</div>{% endif %}
   <div class="card-foot">
     {% if item.waiting_for_me %}<span class="badge waiting">waiting</span>{% endif %}
     {% if not current_project %}<span class="project-name">{{ item.project.name }}</span>{% endif %}
