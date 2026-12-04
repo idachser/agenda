@@ -33,6 +33,30 @@ def test_create_project_and_item_via_admin(admin_client):
     assert Item.objects.get().key == "BLOG-1"
 
 
+def test_admin_save_of_done_item_clears_work_state(admin_client):
+    project = Project.objects.create(name="Django Blog", slug="django-blog")
+    item = Item.objects.create(project=project, title="Dark mode", type="idea", status="done")
+    Item.objects.filter(pk=item.pk).update(work_state="legacy")
+    response = admin_client.post(
+        f"/admin/backlog/item/{item.pk}/change/",
+        {
+            "title": "Dark mode",
+            "summary": "",
+            "type": "idea",
+            "status": "done",
+            "priority": "",
+            "work_state": "legacy",
+            "source": "ui",
+            "source_ref": "",
+            "position": 0,
+            "notes-TOTAL_FORMS": 0,
+            "notes-INITIAL_FORMS": 0,
+        },
+    )
+    assert response.status_code == 302, response.context["adminform"].errors
+    assert Item.objects.get(pk=item.pk).work_state == ""
+
+
 def test_key_prefix_readonly_once_items_exist(admin_client):
     project = Project.objects.create(name="Blog", slug="blog")
     url = f"/admin/backlog/project/{project.pk}/change/"

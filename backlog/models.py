@@ -106,6 +106,7 @@ class Item(models.Model):
     status = models.CharField(max_length=10, choices=Status, default=Status.BACKLOG)
     priority = models.PositiveSmallIntegerField(choices=Priority, null=True, blank=True)
     waiting_for_me = models.BooleanField(default=False)
+    work_state = models.CharField(max_length=80, blank=True)
     source = models.CharField(max_length=20, choices=Source, default=Source.UI)
     source_ref = models.CharField(max_length=500, blank=True)
     # Order inside a status column across all projects, so the unfiltered board is the
@@ -149,10 +150,15 @@ class Item(models.Model):
             if self.status == Status.DONE:
                 if adding or self.done_at is None:
                     self.done_at = timezone.now()
+                self.work_state = ""
             else:
                 self.done_at = None
         if update_fields is not None:
-            extra = {"updated_at", "done_at"} if writes_status else {"updated_at"}
+            extra = {"updated_at"}
+            if writes_status:
+                extra.add("done_at")
+                if self.status == Status.DONE:
+                    extra.add("work_state")
             kwargs["update_fields"] = {*update_fields, *extra}
 
         if not adding:

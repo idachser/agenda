@@ -309,6 +309,7 @@ def _get_item(key):
         "status": item.status,
         "priority": item.priority,
         "waiting_for_me": item.waiting_for_me,
+        "work_state": item.work_state,
         "source": item.source,
         "source_ref": item.source_ref,
         "created_at": _iso(item.created_at),
@@ -349,12 +350,25 @@ async def update_item(
     waiting_for_me: Annotated[
         bool | None, Field(description="true when the item needs the user's input or decision.")
     ] = None,
+    work_state: Annotated[
+        str | None,
+        Field(
+            description=(
+                'Short free-text state of the work, e.g. "waiting for merge", "review in '
+                'progress", "waiting for AGENDA-4". Update or clear it (empty string) '
+                "whenever the state changes, otherwise it goes stale. At most 80 "
+                "characters. A done item has no work state: setting one on a done item "
+                "is an error; it is cleared automatically when the item moves to done."
+            )
+        ),
+    ] = None,
 ) -> dict:
     """Change an item. Omitted fields stay unchanged.
 
     Move the status when work really starts (running), is ready for the user to check
     (review) or is finished (done). The summary is replaced as a whole: to record progress
-    or a decision, prefer add_note. Returns the compact item.
+    or a decision, prefer add_note. work_state is a one-line note on where the work stands.
+    Returns the compact item.
     """
     changes = {
         name: value
@@ -363,6 +377,7 @@ async def update_item(
             "title": title,
             "summary": summary,
             "waiting_for_me": waiting_for_me,
+            "work_state": work_state,
         }.items()
         if value is not None
     }

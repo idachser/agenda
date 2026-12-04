@@ -498,3 +498,77 @@ def test_sidebar_counts_open_items_of_active_projects(blog, shop):
     sidebar = services.sidebar()
     assert {p.slug: p.open_count for p in sidebar["projects"]} == {"django-blog": 1, "shop": 1}
     assert sidebar["waiting"] == 1
+
+
+# --- work_state ---
+
+
+def test_work_state_is_set_and_cleared(blog):
+    item = add()
+    assert item.work_state == ""
+    assert services.update_item(item.key, work_state="  waiting for merge ").work_state == (
+        "waiting for merge"
+    )
+    assert services.update_item(item.key, work_state="").work_state == ""
+
+
+def test_work_state_counts_as_a_change(blog):
+    item = add()
+    with pytest.raises(InvalidInput, match="work_state"):
+        services.update_item(item.key)
+    services.update_item(item.key, work_state="x")
+
+
+def test_work_state_longer_than_80_is_rejected(blog):
+    item = add()
+    with pytest.raises(InvalidInput):
+        services.update_item(item.key, work_state="x" * 81)
+
+
+def test_move_to_done_clears_work_state(blog):
+    item = add()
+    services.update_item(item.key, work_state="in review")
+    services.move_item(item.key, "done")
+    assert Item.objects.get(pk=item.pk).work_state == ""
+
+
+def test_work_state_on_a_done_item_is_rejected(blog):
+    item = add()
+    services.update_item(item.key, status="done")
+    with pytest.raises(InvalidInput, match="done item has no work state"):
+        services.update_item(item.key, work_state="x")
+
+
+def test_work_state_together_with_done_is_rejected(blog):
+    item = add()
+    with pytest.raises(InvalidInput, match="done item has no work state"):
+        services.update_item(item.key, status="done", work_state="x")
+    assert Item.objects.get(pk=item.pk).status == "backlog"
+
+
+def test_empty_work_state_on_a_done_item_is_fine(blog):
+    item = add()
+    services.update_item(item.key, status="done")
+    assert services.update_item(item.key, work_state="").work_state == ""
+
+
+def test_work_state_while_leaving_done_works(blog):
+    item = add()
+    services.update_item(item.key, status="done")
+    updated = services.update_item(item.key, status="running", work_state="restarted")
+    assert (updated.status, updated.work_state) == ("running", "restarted")
+
+
+def test_reordering_inside_done_keeps_work_state_empty(blog):
+    first, second = add(), add()
+    services.update_item(first.key, status="done")
+    services.update_item(second.key, status="done")
+    services.move_item(first.key, "done", before_key=second.key)
+    assert Item.objects.get(pk=first.pk).work_state == ""
+
+
+def test_work_state_survives_other_status_moves(blog):
+    item = add()
+    services.update_item(item.key, work_state="x")
+    services.move_item(item.key, "running")
+    assert Item.objects.get(pk=item.pk).work_state == "x"

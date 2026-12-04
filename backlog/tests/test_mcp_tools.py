@@ -130,6 +130,27 @@ async def test_update_item_can_clear_waiting_for_me(client, blog):
     assert (await call(client, "get_item", key="BLOG-1"))["waiting_for_me"] is False
 
 
+async def test_update_item_sets_and_clears_work_state(client, blog):
+    await add(client)
+    await call(client, "update_item", key="BLOG-1", work_state="waiting for merge")
+    assert (await call(client, "get_item", key="BLOG-1"))["work_state"] == "waiting for merge"
+    await call(client, "update_item", key="BLOG-1", work_state="")
+    assert (await call(client, "get_item", key="BLOG-1"))["work_state"] == ""
+
+
+async def test_update_item_work_state_on_done_item_is_an_error(client, blog):
+    await add(client)
+    await call(client, "update_item", key="BLOG-1", status="done")
+    message = await call_error(client, "update_item", key="BLOG-1", work_state="x")
+    assert "done item has no work state" in message
+    assert "done item has no work state" in await call_error(
+        client, "update_item", key="BLOG-1", status="done", work_state="x"
+    )
+    await call(client, "update_item", key="BLOG-1", work_state="")
+    await call(client, "update_item", key="BLOG-1", status="running", work_state="again")
+    assert (await call(client, "get_item", key="BLOG-1"))["work_state"] == "again"
+
+
 async def test_update_item_without_changes_is_an_error(client, blog):
     await add(client)
     assert "Nothing to update" in await call_error(client, "update_item", key="BLOG-1")

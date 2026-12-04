@@ -285,11 +285,13 @@ def update_item(
     summary=UNSET,
     priority=UNSET,
     waiting_for_me=UNSET,
+    work_state=UNSET,
 ):
-    if all(value is UNSET for value in (status, title, summary, priority, waiting_for_me)):
+    fields = (status, title, summary, priority, waiting_for_me, work_state)
+    if all(value is UNSET for value in fields):
         raise InvalidInput(
             "Nothing to update; pass at least one of status, title, summary, priority, "
-            "waiting_for_me."
+            "waiting_for_me, work_state."
         )
     item = _get_item(key)
     if title is not UNSET:
@@ -305,6 +307,12 @@ def update_item(
         status = _choice(status, Status, "status")
         status_changed = status != item.status
         item.status = status
+    if work_state is not UNSET:
+        item.work_state = _text(work_state, "work_state", required=False)
+        if item.work_state and item.status == Status.DONE:
+            raise InvalidInput(
+                "A done item has no work state; move it out of done first or leave work_state out."
+            )
     _validate(item, exclude=_ITEM_SET_ON_SAVE)
     if status_changed:
         item.position = _make_room(item.status, exclude_pk=item.pk, at_start=True)
