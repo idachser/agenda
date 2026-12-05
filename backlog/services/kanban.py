@@ -1,3 +1,5 @@
+"""Board services."""
+
 from django.db.models import Count, Q
 
 from backlog.models import Item, Project, Status

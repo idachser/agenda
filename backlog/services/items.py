@@ -1,9 +1,4 @@
-"""Business logic for projects, items and notes.
-
-MCP tools and UI views are thin wrappers over these functions. Services are synchronous,
-take plain values (slugs, keys, choice strings) and raise only ServiceError subclasses for
-problems the caller can fix.
-"""
+"""Item and note services."""
 
 from django.db.models import Case, F, IntegerField, Max, Q, Value, When
 from django.utils import timezone

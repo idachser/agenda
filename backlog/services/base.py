@@ -1,3 +1,5 @@
+"""Service exceptions and the mutation decorator."""
+
 import functools
 
 from django.db import IntegrityError, transaction

@@ -1,3 +1,5 @@
+"""Project services."""
+
 from django.utils.text import slugify
 
 from backlog.models import Project

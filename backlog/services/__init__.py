@@ -1,3 +1,10 @@
+"""Business logic for projects, items, notes, the board and API tokens.
+
+MCP tools and UI views are thin wrappers over these functions. Services are synchronous,
+take plain values (slugs, keys, choice strings) and raise only ServiceError subclasses for
+problems the caller can fix.
+"""
+
 from backlog.services.base import (
     UNSET,
     Conflict,

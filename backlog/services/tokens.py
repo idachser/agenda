@@ -1,3 +1,5 @@
+"""API token services."""
+
 import hashlib
 import logging
 import secrets

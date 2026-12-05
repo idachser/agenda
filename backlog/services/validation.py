@@ -1,3 +1,5 @@
+"""Input validation helpers shared by the services."""
+
 from django.core.exceptions import ValidationError
 
 from backlog.models import Priority
