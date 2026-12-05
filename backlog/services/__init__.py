@@ -14,17 +14,19 @@ from backlog.services.items import (
     board,
     column_counts,
     create_api_token,
-    create_project,
     done_rest,
     get_item,
-    get_project,
     hash_token,
     list_items,
-    list_projects,
     move_item,
     search_items,
     sidebar,
     update_item,
+)
+from backlog.services.projects import (
+    create_project,
+    get_project,
+    list_projects,
 )
 from backlog.services.validation import (
     MAX_LIMIT,
