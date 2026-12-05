@@ -9,10 +9,7 @@ from backlog.services.base import (
 from backlog.services.items import (
     add_item,
     add_note,
-    authenticate_token,
-    create_api_token,
     get_item,
-    hash_token,
     list_items,
     move_item,
     search_items,
@@ -29,6 +26,11 @@ from backlog.services.projects import (
     create_project,
     get_project,
     list_projects,
+)
+from backlog.services.tokens import (
+    authenticate_token,
+    create_api_token,
+    hash_token,
 )
 from backlog.services.validation import (
     MAX_LIMIT,
