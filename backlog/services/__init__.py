@@ -1,11 +1,13 @@
-from backlog.services.items import (
-    DONE_LIMIT,
-    MAX_LIMIT,
+from backlog.services.base import (
     UNSET,
     Conflict,
     InvalidInput,
     NotFound,
     ServiceError,
+    mutation,
+)
+from backlog.services.items import (
+    DONE_LIMIT,
     add_item,
     add_note,
     authenticate_token,
@@ -20,10 +22,12 @@ from backlog.services.items import (
     list_items,
     list_projects,
     move_item,
-    mutation,
     search_items,
     sidebar,
     update_item,
+)
+from backlog.services.validation import (
+    MAX_LIMIT,
 )
 
 __all__ = [

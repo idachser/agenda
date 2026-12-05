@@ -5,14 +5,12 @@ take plain values (slugs, keys, choice strings) and raise only ServiceError subc
 problems the caller can fix.
 """
 
-import functools
 import hashlib
 import logging
 import secrets
 from datetime import timedelta
 
-from django.core.exceptions import ValidationError
-from django.db import IntegrityError, OperationalError, transaction
+from django.db import OperationalError
 from django.db.models import Case, Count, F, IntegerField, Max, Q, Value, When
 from django.utils import timezone
 from django.utils.text import slugify
@@ -23,42 +21,18 @@ from backlog.models import (
     Item,
     ItemType,
     Note,
-    Priority,
     Project,
     Source,
     Status,
 )
+from backlog.services.base import UNSET, InvalidInput, NotFound, mutation
+from backlog.services.validation import _bool, _choice, _limit, _priority, _text, _validate
 
 logger = logging.getLogger(__name__)
 
-MAX_LIMIT = 100
 DONE_LIMIT = 20
 TOKEN_PREFIX = "agd_"
 TOKEN_USAGE_RESOLUTION = timedelta(minutes=5)
-
-
-class ServiceError(Exception):
-    pass
-
-
-class NotFound(ServiceError):
-    pass
-
-
-class InvalidInput(ServiceError):
-    pass
-
-
-class Conflict(ServiceError):
-    pass
-
-
-class _Unset:
-    def __repr__(self):
-        return "UNSET"
-
-
-UNSET = _Unset()
 
 # Item.save() derives done_at from status, so validating it beforehand would always fail
 # on a move into or out of done; the database constraint still guards it.
@@ -68,78 +42,6 @@ _STATUS_ORDER = Case(
     *[When(status=status, then=Value(index)) for index, status in enumerate(Status.values)],
     output_field=IntegerField(),
 )
-
-
-def mutation(func):
-    # One transaction from the first read to the last write: with SQLite in IMMEDIATE mode
-    # it takes the write lock up front, so nothing read here can go stale before saving.
-    # This relies on IMMEDIATE; on Postgres the reads would need select_for_update.
-    @functools.wraps(func)
-    def wrapper(*args, **kwargs):
-        try:
-            with transaction.atomic():
-                return func(*args, **kwargs)
-        except IntegrityError as exc:
-            raise Conflict(
-                f"Could not save: the change conflicts with existing data ({exc})."
-            ) from exc
-
-    return wrapper
-
-
-# --- input validation ---
-
-
-def _text(value, field, *, required):
-    if not isinstance(value, str):
-        raise InvalidInput(f"{field} must be a string.")
-    value = value.strip()
-    if required and not value:
-        raise InvalidInput(f"{field} must not be empty.")
-    return value
-
-
-def _choice(value, choices, field):
-    if isinstance(value, str):
-        value = value.strip()
-    if not isinstance(value, str) or value not in choices.values:
-        raise InvalidInput(f"Invalid {field} {value!r}. Allowed: {', '.join(choices.values)}.")
-    return choices(value).value
-
-
-def _priority(value):
-    if value is None:
-        return None
-    if isinstance(value, bool) or not isinstance(value, int) or value not in Priority.values:
-        raise InvalidInput(
-            f"Invalid priority {value!r}. Allowed: 1 (high), 2 (medium), 3 (low) or null."
-        )
-    return value
-
-
-def _bool(value, field):
-    if not isinstance(value, bool):
-        raise InvalidInput(f"{field} must be true or false, got {value!r}.")
-    return value
-
-
-def _limit(value):
-    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= MAX_LIMIT:
-        raise InvalidInput(f"limit must be an integer from 1 to {MAX_LIMIT}, got {value!r}.")
-    return value
-
-
-def _validate(obj, exclude=None, validate_unique=True):
-    try:
-        obj.full_clean(exclude=exclude, validate_unique=validate_unique)
-    except ValidationError as exc:
-        if hasattr(exc, "error_dict"):
-            message = "; ".join(
-                f"{field}: {' '.join(messages)}" for field, messages in exc.message_dict.items()
-            )
-        else:
-            message = " ".join(exc.messages)
-        raise InvalidInput(message) from exc
 
 
 # --- lookups ---
