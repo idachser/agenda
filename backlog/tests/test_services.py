@@ -455,8 +455,9 @@ def test_board_filters_and_hides_archived(blog, shop):
 def test_board_more_follows_the_slice_not_the_count(blog, monkeypatch):
     done_items(2)
     stale = {status: 0 for status in Status.values} | {"done": 3}
-    monkeypatch.setattr(services, "column_counts", lambda **kwargs: stale)
+    monkeypatch.setattr("backlog.services.items.column_counts", lambda **kwargs: stale)
     done = services.board(done_limit=2)[-1]
+    assert done["count"] == 3
     assert (done["more"], done["next_key"]) == (0, None)
 
 
@@ -572,3 +573,7 @@ def test_work_state_survives_other_status_moves(blog):
     services.update_item(item.key, work_state="x")
     services.move_item(item.key, "running")
     assert Item.objects.get(pk=item.pk).work_state == "x"
+
+
+def test_all_exports_exist():
+    assert [name for name in services.__all__ if not hasattr(services, name)] == []
