@@ -7,21 +7,23 @@ from backlog.services.base import (
     mutation,
 )
 from backlog.services.items import (
-    DONE_LIMIT,
     add_item,
     add_note,
     authenticate_token,
-    board,
-    column_counts,
     create_api_token,
-    done_rest,
     get_item,
     hash_token,
     list_items,
     move_item,
     search_items,
-    sidebar,
     update_item,
+)
+from backlog.services.kanban import (
+    DONE_LIMIT,
+    board,
+    column_counts,
+    done_rest,
+    sidebar,
 )
 from backlog.services.projects import (
     create_project,
