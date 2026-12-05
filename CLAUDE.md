@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-Personal backlog system: Claude (claude.ai chat, iOS, Claude Code) stores projects, ideas, features and bugs via an MCP server; a Django Kanban UI shows them. `SPEC.md` is the requirements (German), `plans/PLAN.md` is the plan of the remaining steps with per-step subplans (local only: `plans/` is gitignored). Read both before starting a step. `plans/archive/` holds finished plans (`PLAN-phase1-mvp.md`: steps 0–7 and 9 with all decisions and critique); don't read them unless a question needs that history. Phase 2 (ACP client) is out of scope — do not build it.
+Personal backlog system: Claude (claude.ai chat, iOS, Claude Code) stores projects, ideas, features and bugs via an MCP server; a Django Kanban UI shows them. `SPEC.md` is the requirements (German), `plans/PLAN.md` is the plan of the remaining steps with per-step subplans (local only: `plans/` is gitignored). Read both before starting a step. `plans/archive/` holds finished plans (`PLAN-phase1-mvp.md`: steps 0–7 and 9 with all decisions and critique; `PLAN-phase1-rollout-cards.md`: Docker move, server rollout, OAuth, AGENDA-2…4); don't read them unless a question needs that history. Phase 2 (ACP client) is out of scope — do not build it.
 
 ## Workflow
 
