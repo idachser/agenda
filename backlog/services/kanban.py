@@ -9,14 +9,14 @@ from backlog.services.items import _get_item, list_items
 DONE_LIMIT = 20
 
 
-def column_counts(project=None, waiting_for_me=None):
+def column_counts(project=None, waiting_for_me=None, type=None):
     """Number of items per status column, every status present."""
-    items = list_items(project=project, waiting_for_me=waiting_for_me).order_by()
+    items = list_items(project=project, type=type, waiting_for_me=waiting_for_me).order_by()
     counts = dict(items.values_list("status").annotate(count=Count("id")))
     return {status: counts.get(status, 0) for status in Status.values}
 
 
-def board(project=None, waiting_for_me=None, done_limit=DONE_LIMIT):
+def board(project=None, waiting_for_me=None, type=None, done_limit=DONE_LIMIT):
     """Columns in status order; Done shows only its first `done_limit` cards.
 
     Each column is a dict with status, label, items and count (the full count). Done also
@@ -25,8 +25,8 @@ def board(project=None, waiting_for_me=None, done_limit=DONE_LIMIT):
     """
     if isinstance(done_limit, bool) or not isinstance(done_limit, int) or done_limit < 1:
         raise InvalidInput(f"done_limit must be a positive integer, got {done_limit!r}.")
-    items = list_items(project=project, waiting_for_me=waiting_for_me)
-    counts = column_counts(project=project, waiting_for_me=waiting_for_me)
+    items = list_items(project=project, type=type, waiting_for_me=waiting_for_me)
+    counts = column_counts(project=project, waiting_for_me=waiting_for_me, type=type)
     by_status = {status: [] for status in Status.values}
     for item in items.exclude(status=Status.DONE):
         by_status[item.status].append(item)
@@ -46,7 +46,7 @@ def board(project=None, waiting_for_me=None, done_limit=DONE_LIMIT):
     return columns
 
 
-def done_rest(from_key, project=None, waiting_for_me=None):
+def done_rest(from_key, project=None, waiting_for_me=None, type=None):
     """Done cards from `from_key` (the first hidden one) to the end of the column.
 
     Starting at a card rather than an offset keeps the result right after cards were moved
@@ -58,7 +58,9 @@ def done_rest(from_key, project=None, waiting_for_me=None):
         raise InvalidInput(f"Unknown start item {from_key!r}.") from exc
     if start.status != Status.DONE:
         raise InvalidInput(f"{start.key} is no longer done; reload the board.")
-    items = list_items(project=project, status=Status.DONE, waiting_for_me=waiting_for_me)
+    items = list_items(
+        project=project, status=Status.DONE, type=type, waiting_for_me=waiting_for_me
+    )
     return list(
         items.filter(Q(position__gt=start.position) | Q(position=start.position, id__gte=start.id))
     )

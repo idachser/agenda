@@ -452,6 +452,35 @@ def test_board_filters_and_hides_archived(blog, shop):
     assert services.column_counts(project="shop")["backlog"] == 1
 
 
+def test_board_filters_by_type(blog):
+    bug = add(title="Bug", type="bug")
+    add(title="Idea")
+    by_status = {c["status"]: c for c in services.board(type="bug")}
+    assert [i.key for i in by_status["backlog"]["items"]] == [bug.key]
+    assert services.column_counts(type="bug")["backlog"] == 1
+    assert services.column_counts(type="bug", project="django-blog")["backlog"] == 1
+    assert services.column_counts(type="bug", waiting_for_me=True)["backlog"] == 0
+
+
+def test_board_done_more_counts_only_the_type(blog):
+    for n in range(3):
+        for kind in ("bug", "feature"):
+            item = add(title=f"{kind} {n}", type=kind)
+            services.update_item(item.key, status="done")
+    bugs = list(services.list_items(status="done", type="bug").values_list("key", flat=True))
+    done = services.board(type="bug", done_limit=2)[-1]
+    assert (done["count"], done["more"], done["next_key"]) == (3, 1, bugs[2])
+    assert [i.key for i in done["items"]] == bugs[:2]
+    assert [i.key for i in services.done_rest(bugs[2], type="bug")] == [bugs[2]]
+
+
+def test_board_rejects_unknown_type(blog):
+    with pytest.raises(InvalidInput):
+        services.board(type="nope")
+    with pytest.raises(InvalidInput):
+        services.column_counts(type="nope")
+
+
 def test_board_more_follows_the_slice_not_the_count(blog, monkeypatch):
     done_items(2)
     stale = {status: 0 for status in Status.values} | {"done": 3}
