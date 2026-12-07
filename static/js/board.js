@@ -17,6 +17,21 @@
   });
   document.addEventListener("htmx:sendError", () => recover("Network error; reloading the board."));
 
+  document.querySelectorAll("details.dropdown").forEach((dropdown) => {
+    const summary = dropdown.querySelector("summary");
+    document.addEventListener("click", (event) => {
+      if (dropdown.open && !dropdown.contains(event.target)) dropdown.open = false;
+    });
+    dropdown.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape" || !dropdown.open) return;
+      dropdown.open = false;
+      summary.focus();
+    });
+    dropdown.addEventListener("focusout", (event) => {
+      if (event.relatedTarget && !dropdown.contains(event.relatedTarget)) dropdown.open = false;
+    });
+  });
+
   const sidebar = document.querySelector(".sidebar");
   if (sidebar && window.matchMedia("(max-width: 767px)").matches) sidebar.open = false;
 

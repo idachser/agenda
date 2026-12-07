@@ -1,6 +1,24 @@
 {% extends "base.html" %}
 {% load static %}
 {% block title %}{% if current_project %}{{ current_project.name }}{% elif waiting %}Waiting for you{% else %}Board{% endif %} · Agenda{% endblock %}
+{% block topbar_actions %}
+  <details class="dropdown">
+    <summary class="button">
+      <svg class="icon" role="img" aria-label="Type"><title>Type</title><use href="#icon-filter"/></svg>
+      <span>{{ current_type_label }}</span>
+      <svg class="icon chevron" aria-hidden="true"><use href="#icon-chevron-down"/></svg>
+    </summary>
+    <ul class="dropdown-menu">
+      {% for choice in type_choices %}
+        <li><a href="{% url 'board' %}{% if choice.query %}?{{ choice.query }}{% endif %}"{% if choice.value == current_type %} aria-current="page"{% endif %}>
+          {% if choice.value %}<svg class="icon type-icon type-{{ choice.value }}" aria-hidden="true"><use href="#icon-{{ choice.value }}"/></svg>{% else %}<span class="icon"></span>{% endif %}
+          {{ choice.label }}
+          {% if choice.value == current_type %}<svg class="icon check" aria-hidden="true"><use href="#icon-check"/></svg>{% endif %}
+        </a></li>
+      {% endfor %}
+    </ul>
+  </details>
+{% endblock %}
 {% block body %}
 <div class="layout">
   <details class="sidebar" open>

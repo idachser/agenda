@@ -167,6 +167,27 @@ def test_links_without_type_are_unchanged(ui, blog):
     assert 'data-type=""' in content
 
 
+def test_type_menu_marks_the_current_type_and_keeps_other_filters(ui, blog):
+    content = ui.get("/?project=django-blog&waiting=1&type=bug").content.decode()
+    summary = content.split('<summary class="button">', 1)[1].split("</summary>", 1)[0]
+    assert 'aria-label="Type"' in summary and "<span>Bug</span>" in summary
+    assert 'href="/?project=django-blog&amp;waiting=1">' in content
+    assert 'href="/?project=django-blog&amp;waiting=1&amp;type=bug" aria-current="page"' in content
+    assert 'href="/?project=django-blog&amp;waiting=1&amp;type=idea">' in content
+    assert content.count('aria-current="page"') == 1
+
+
+def test_type_menu_without_filters(ui, blog):
+    content = ui.get("/").content.decode()
+    summary = content.split('<summary class="button">', 1)[1].split("</summary>", 1)[0]
+    assert "<span>All</span>" in summary
+    topbar = content.split('<header class="topbar">', 1)[1].split("</header>", 1)[0]
+    assert '<details class="dropdown">' in topbar
+    assert 'href="/" aria-current="page"' in content
+    assert 'href="/?type=feature">' in content
+    assert "&amp;type=" not in content and "?&amp;" not in content
+
+
 @pytest.mark.parametrize("url", ["/?type=nope", "/board/done/?from=BLOG-1&type=nope"])
 def test_unknown_type_is_400(ui, blog, url):
     item = add()
