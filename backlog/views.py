@@ -13,7 +13,7 @@ from django.views.decorators.http import require_GET, require_http_methods, requ
 
 from backlog import services
 from backlog.forms import ItemCreateForm, ItemEditForm, NoteForm, ProjectCreateForm
-from backlog.models import Author, Source
+from backlog.models import Author, ItemType, Source
 from backlog.oauth import store
 
 
@@ -43,14 +43,16 @@ def login_required(view):
 
 
 def _filters(params):
-    """Board filters from a query or form: project slug (or None) and the waiting flag."""
+    """Board filters from a query or form: project slug, waiting flag and item type (or None)."""
     project = params.get("project") or None
     waiting = True if params.get("waiting") == "1" else None
-    return project, waiting
+    item_type = params.get("type", "").strip() or None
+    return project, waiting, item_type
 
 
-def _filter_query(project, waiting):
-    return urlencode({k: v for k, v in (("project", project), ("waiting", waiting and "1")) if v})
+def _filter_query(project=None, waiting=None, item_type=None):
+    pairs = (("project", project), ("waiting", waiting and "1"), ("type", item_type))
+    return urlencode({k: v for k, v in pairs if v})
 
 
 def _service_error(exc):
@@ -71,13 +73,17 @@ def _safe_next(request, fallback):
 @login_required
 @require_GET
 def board(request):
-    project, waiting = _filters(request.GET)
+    project, waiting, item_type = _filters(request.GET)
     try:
-        columns = services.board(project=project, waiting_for_me=waiting)
+        columns = services.board(project=project, waiting_for_me=waiting, type=item_type)
         current = services.get_project(project) if project else None
     except services.ServiceError as exc:
         return _service_error(exc)
-    query = _filter_query(project, waiting)
+    type_choices = [{"value": None, "label": "All"}] + [
+        {"value": value, "label": label} for value, label in ItemType.choices
+    ]
+    for choice in type_choices:
+        choice["query"] = _filter_query(project, waiting, choice["value"])
     return render(
         request,
         "backlog/board.html",
@@ -85,7 +91,11 @@ def board(request):
             "columns": columns,
             "current_project": current,
             "waiting": bool(waiting),
-            "filter_query": query,
+            "current_type": item_type,
+            "current_type_label": dict(ItemType.choices)[item_type] if item_type else "All",
+            "type_choices": type_choices,
+            "filter_query": _filter_query(project, waiting, item_type),
+            "type_query": _filter_query(item_type=item_type),
             "sidebar": services.sidebar(),
             "board_url": request.get_full_path(),
         },
@@ -95,10 +105,10 @@ def board(request):
 @login_required
 @require_GET
 def done_rest(request):
-    project, waiting = _filters(request.GET)
+    project, waiting, item_type = _filters(request.GET)
     try:
         items = services.done_rest(
-            request.GET.get("from", ""), project=project, waiting_for_me=waiting
+            request.GET.get("from", ""), project=project, waiting_for_me=waiting, type=item_type
         )
     except services.ServiceError as exc:
         return _service_error(exc)
@@ -112,10 +122,10 @@ def done_rest(request):
 @login_required
 @require_POST
 def item_move(request, key):
-    project, waiting = _filters(request.POST)
+    project, waiting, item_type = _filters(request.POST)
     try:
         services.move_item(key, request.POST.get("status", ""), request.POST.get("before") or None)
-        counts = services.column_counts(project=project, waiting_for_me=waiting)
+        counts = services.column_counts(project=project, waiting_for_me=waiting, type=item_type)
         current = services.get_project(project) if project else None
     except services.ServiceError as exc:
         return _service_error(exc)
@@ -127,6 +137,7 @@ def item_move(request, key):
             "sidebar": services.sidebar(),
             "current_project": current,
             "waiting": bool(waiting),
+            "type_query": _filter_query(item_type=item_type),
         },
     )
 

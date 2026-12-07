@@ -53,6 +53,7 @@
         before: anchorKey(event.item, event.to),
         project: board.dataset.project,
         waiting: board.dataset.waiting,
+        type: board.dataset.type,
       },
     }).then(updateMore);
   };

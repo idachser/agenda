@@ -1,12 +1,12 @@
 <nav id="sidebar-nav"{% if oob %} hx-swap-oob="true"{% endif %}>
-  <a href="{% url 'board' %}?waiting=1" class="side-link{% if waiting %} active{% endif %}">Waiting for you <span class="count">{{ sidebar.waiting }}</span></a>
-  <a href="{% url 'board' %}" class="side-link{% if not current_project and not waiting %} active{% endif %}">All projects</a>
+  <a href="{% url 'board' %}?waiting=1{% if type_query %}&amp;{{ type_query }}{% endif %}" class="side-link{% if waiting %} active{% endif %}">Waiting for you <span class="count">{{ sidebar.waiting }}</span></a>
+  <a href="{% url 'board' %}{% if type_query %}?{{ type_query }}{% endif %}" class="side-link{% if not current_project and not waiting %} active{% endif %}">All projects</a>
   <div class="side-heading-row">
     <h2 class="side-heading">Projects</h2>
     <a class="add-project" href="{% url 'project_create' %}" title="New project" aria-label="New project">+</a>
   </div>
   {% for project in sidebar.projects %}
-    <a href="{% url 'board' %}?project={{ project.slug|urlencode }}" class="side-link{% if current_project.pk == project.pk %} active{% endif %}">
+    <a href="{% url 'board' %}?project={{ project.slug|urlencode }}{% if type_query %}&amp;{{ type_query }}{% endif %}" class="side-link{% if current_project.pk == project.pk %} active{% endif %}">
       <span class="dot" style="--project: {{ project.color }}"></span>{{ project.name }}
       <span class="count">{{ project.open_count }}</span>
     </a>

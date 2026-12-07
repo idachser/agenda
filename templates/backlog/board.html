@@ -11,7 +11,8 @@
     <div class="board" id="board"
          data-move-url="{% url 'item_move' '__KEY__' %}"
          data-project="{{ current_project.slug|default:'' }}"
-         data-waiting="{% if waiting %}1{% endif %}">
+         data-waiting="{% if waiting %}1{% endif %}"
+         data-type="{{ current_type|default:'' }}">
       {% for column in columns %}
         <section class="column" data-status="{{ column.status }}">
           <header class="column-head">

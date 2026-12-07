@@ -131,6 +131,49 @@ def test_board_filters_by_project_and_waiting(ui, blog):
     assert "Waiting card" in content and "Blog card" not in content
 
 
+def test_board_filters_by_type(ui, blog):
+    services.create_project("Shop")
+    add("Blog bug", type="bug")
+    add("Blog idea")
+    add("Shop bug", project="shop", type="bug")
+    content = ui.get("/?type=bug").content.decode()
+    assert "Blog bug" in content and "Shop bug" in content and "Blog idea" not in content
+    assert '<span class="count" id="count-backlog">2</span>' in content
+    assert 'data-type="bug"' in content
+    content = ui.get("/?type=bug&project=shop").content.decode()
+    assert "Shop bug" in content and "Blog bug" not in content
+
+
+def test_board_type_is_normalized(ui, blog):
+    add("Blog bug", type="bug")
+    add("Blog idea")
+    content = ui.get("/?type=%20bug%20").content.decode()
+    assert "Blog bug" in content and "Blog idea" not in content
+    assert 'data-type="bug"' in content
+
+
+def test_sidebar_links_keep_the_type(ui, blog):
+    content = ui.get("/?type=bug&project=django-blog").content.decode()
+    assert 'href="/?waiting=1&amp;type=bug"' in content
+    assert 'href="/?type=bug" class="side-link"' in content
+    assert 'href="/?project=django-blog&amp;type=bug" class="side-link active"' in content
+
+
+def test_links_without_type_are_unchanged(ui, blog):
+    content = ui.get("/?project=django-blog").content.decode()
+    assert 'href="/?waiting=1" class="side-link' in content
+    assert 'href="/" class="side-link' in content
+    assert 'href="/?project=django-blog" class="side-link active"' in content
+    assert 'data-type=""' in content
+
+
+@pytest.mark.parametrize("url", ["/?type=nope", "/board/done/?from=BLOG-1&type=nope"])
+def test_unknown_type_is_400(ui, blog, url):
+    item = add()
+    services.update_item(item.key, status="done")
+    assert ui.get(url, **HTMX).status_code == 400
+
+
 def test_board_unknown_project_is_404(ui, blog):
     assert ui.get("/?project=nope").status_code == 404
 
@@ -172,6 +215,20 @@ def test_done_rest_applies_the_filters(ui, blog):
     start = keys("done")[0]
     rest = ui.get(f"/board/done/?from={start}&project=shop", **HTMX).content.decode()
     assert rest.count('class="card"') == 2 and "BLOG-" not in rest
+
+
+def test_done_more_and_rest_follow_the_type(ui, blog):
+    for n in range(services.DONE_LIMIT + 1):
+        for kind in ("bug", "idea"):
+            item = add(f"{kind} {n}", type=kind)
+            services.update_item(item.key, status="done")
+    bugs = list(services.list_items(status="done", type="bug").values_list("key", flat=True))
+    content = ui.get("/?type=bug").content.decode()
+    assert f'data-next-key="{bugs[services.DONE_LIMIT]}"' in content
+    assert '<span class="more-count">1</span>' in content
+    assert f"/board/done/?from={bugs[services.DONE_LIMIT]}&amp;type=bug" in content
+    rest = ui.get(f"/board/done/?from={bugs[services.DONE_LIMIT]}&type=bug", **HTMX)
+    assert rest.content.decode().count('class="card"') == 1
 
 
 def test_project_board_shows_description_below_the_columns(ui):
@@ -237,6 +294,24 @@ def test_move_with_anchor_hidden_by_the_waiting_filter(ui, three):
     services.update_item(third, waiting_for_me=True)
     ui.post(f"/items/{third}/move/", {"status": "backlog", "before": second, "waiting": "1"})
     assert keys("backlog") == [first, third, second]
+
+
+def test_move_with_anchor_hidden_by_the_type_filter(ui, three):
+    first, second, third = three
+    Item.objects.filter(key__in=[first, third]).update(type="bug")
+    response = ui.post(
+        f"/items/{third}/move/", {"status": "backlog", "before": second, "type": "bug"}, **HTMX
+    )
+    assert keys("backlog") == [first, third, second]
+    content = response.content.decode()
+    assert 'id="count-backlog" hx-swap-oob="true">2<' in content
+    assert 'href="/?waiting=1&amp;type=bug"' in content
+    assert 'href="/?project=django-blog&amp;type=bug"' in content
+
+
+def test_move_with_unknown_type_is_400(ui, three):
+    response = ui.post(f"/items/{three[0]}/move/", {"status": "ready", "type": "nope"}, **HTMX)
+    assert response.status_code == 400
 
 
 @pytest.mark.parametrize(
