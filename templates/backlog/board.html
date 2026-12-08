@@ -35,6 +35,10 @@
         <section class="column" data-status="{{ column.status }}">
           <header class="column-head">
             <h2>{{ column.label }}</h2>
+            <button type="button" class="rule-toggle" popovertarget="rule-{{ column.status }}" aria-label="About the {{ column.label }} column">
+              <svg class="icon" aria-hidden="true"><use href="#icon-info"/></svg>
+            </button>
+            <div id="rule-{{ column.status }}" class="column-rule" popover="auto">{{ column.rule }}</div>
             <span class="count" id="count-{{ column.status }}">{{ column.count }}</span>
             {% if column.status == "backlog" and not current_project.archived %}
               <a class="add" title="New item" href="{% url 'item_create' %}?{% if current_project %}project={{ current_project.slug|urlencode }}&amp;{% endif %}next={{ board_url|urlencode }}">+</a>

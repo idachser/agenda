@@ -2,9 +2,10 @@ import pytest
 from django.contrib.auth.models import User
 from django.test import Client
 from django.urls import reverse
+from django.utils.html import escape
 
 from backlog import services
-from backlog.models import Author, Item, Project, Source, Status
+from backlog.models import STATUS_RULES, Author, Item, Project, Source, Status
 
 pytestmark = pytest.mark.django_db
 
@@ -118,6 +119,15 @@ def test_board_shows_columns_counts_and_cards(ui, blog):
     assert item.key in content and "Write post" in content
     assert "--project: #112233" in content
     assert 'aria-label="Chat"' in content and "#icon-src-chat" in content
+
+
+def test_board_column_heads_open_their_rule(ui, blog):
+    content = ui.get("/").content.decode()
+    assert content.count("popovertarget=") == len(Status.values)
+    for status, label in Status.choices:
+        assert f'popovertarget="rule-{status}" aria-label="About the {label} column"' in content
+        rule = f'<div id="rule-{status}" class="column-rule" popover="auto">'
+        assert f"{rule}{escape(STATUS_RULES[status])}</div>" in content
 
 
 def test_board_filters_by_project_and_waiting(ui, blog):

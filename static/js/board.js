@@ -38,6 +38,39 @@
   const board = document.getElementById("board");
   if (!board) return;
 
+  // Placed once before it shows, when it cannot be measured yet (so by its 18rem maximum
+  // width, avoiding a frame at the viewport corner), and again with its real size.
+  const placeRule = (rule, toggle, width, height) => {
+    const rect = toggle.getBoundingClientRect();
+    const viewWidth = document.documentElement.clientWidth;
+    const below = rect.bottom + 6;
+    const fitsBelow = below + height <= innerHeight || rect.top - 6 - height < 0;
+    rule.style.top = `${fitsBelow ? below : rect.top - 6 - height}px`;
+    rule.style.left = `${Math.max(8, Math.min(rect.left, viewWidth - 8 - width))}px`;
+  };
+  if ("showPopover" in HTMLElement.prototype) {
+    board.querySelectorAll(".column-rule").forEach((rule) => {
+      const toggle = board.querySelector(`[popovertarget="${rule.id}"]`);
+      rule.addEventListener("beforetoggle", (event) => {
+        if (event.newState !== "open") return;
+        const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+        placeRule(rule, toggle, Math.min(18 * rem, document.documentElement.clientWidth - 32), 0);
+      });
+      rule.addEventListener("toggle", (event) => {
+        if (event.newState === "open") placeRule(rule, toggle, rule.offsetWidth, rule.offsetHeight);
+      });
+    });
+    const hideRule = () => document.querySelector(".column-rule:popover-open")?.hidePopover();
+    board.addEventListener("scroll", hideRule, { passive: true });
+    window.addEventListener("scroll", hideRule, { passive: true });
+    // Mobile browsers resize the viewport's height when the URL bar shows or hides.
+    let lastWidth = innerWidth;
+    window.addEventListener("resize", () => {
+      if (innerWidth !== lastWidth) hideRule();
+      lastWidth = innerWidth;
+    }, { passive: true });
+  }
+
   // The card the dropped one now precedes: the next visible card, or, below the last
   // visible card of a collapsed Done column, the first hidden one.
   const anchorKey = (card, list) => {
