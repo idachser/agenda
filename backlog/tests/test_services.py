@@ -5,7 +5,7 @@ from django.db import IntegrityError
 from django.utils import timezone
 
 from backlog import services
-from backlog.models import Item, Project, Status
+from backlog.models import STATUS_RULES, Item, Project, Status
 from backlog.services import Conflict, InvalidInput, NotFound
 
 pytestmark = pytest.mark.django_db
@@ -432,6 +432,10 @@ def test_board_has_all_columns_with_full_counts(blog):
     done = by_status["done"]
     assert (done["count"], done["more"], done["next_key"]) == (3, 1, keys[2])
     assert [i.key for i in done["items"]] == keys[:2]
+
+
+def test_board_columns_carry_their_rule(blog):
+    assert {c["status"]: c["rule"] for c in services.board()} == STATUS_RULES
 
 
 def test_board_done_without_hidden_cards(blog):

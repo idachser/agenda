@@ -22,6 +22,18 @@ class Status(models.TextChoices):
     DONE = "done", "Done"
 
 
+STATUS_RULES = {
+    Status.BACKLOG: (
+        "Captured, not ready to start: open questions remain or no plan is agreed yet. "
+        "New items start here."
+    ),
+    Status.READY: "Questions settled and the plan agreed; work has not started yet.",
+    Status.RUNNING: "Work is under way (implementation has started) and not finished yet.",
+    Status.REVIEW: "Work done, waiting for the user's check: review, testing or an OK to commit.",
+    Status.DONE: "Finished, e.g. committed and deployed, or the user says it is done.",
+}
+
+
 class Source(models.TextChoices):
     CHAT = "chat", "Chat"
     CLAUDE_CODE = "claude_code", "Claude Code"

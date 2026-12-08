@@ -2,7 +2,7 @@
 
 from django.db.models import Count, Q
 
-from backlog.models import Item, Project, Status
+from backlog.models import STATUS_RULES, Item, Project, Status
 from backlog.services.base import InvalidInput, NotFound
 from backlog.services.items import _get_item, list_items
 
@@ -19,9 +19,10 @@ def column_counts(project=None, waiting_for_me=None, type=None):
 def board(project=None, waiting_for_me=None, type=None, done_limit=DONE_LIMIT):
     """Columns in status order; Done shows only its first `done_limit` cards.
 
-    Each column is a dict with status, label, items and count (the full count). Done also
-    carries `more` (hidden cards) and `next_key`, the first hidden card, which the UI uses
-    as the drop anchor below the visible cards and as the start of "show more".
+    Each column is a dict with status, label, rule (what the column means), items and count
+    (the full count). Done also carries `more` (hidden cards) and `next_key`, the first
+    hidden card, which the UI uses as the drop anchor below the visible cards and as the
+    start of "show more".
     """
     if isinstance(done_limit, bool) or not isinstance(done_limit, int) or done_limit < 1:
         raise InvalidInput(f"done_limit must be a positive integer, got {done_limit!r}.")
@@ -34,8 +35,13 @@ def board(project=None, waiting_for_me=None, type=None, done_limit=DONE_LIMIT):
     by_status[Status.DONE] = done[:done_limit]
     columns = []
     for status, label in Status.choices:
-        column = {"status": status, "label": label, "items": by_status[status]}
-        column["count"] = counts[status]
+        column = {
+            "status": status,
+            "label": label,
+            "rule": STATUS_RULES[status],
+            "items": by_status[status],
+            "count": counts[status],
+        }
         if status == Status.DONE:
             # Both come from the slice: the count is a separate query, and a write in
             # between must not produce a "show more" without a card to start from.

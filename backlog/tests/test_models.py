@@ -5,7 +5,7 @@ from django.core.exceptions import ValidationError
 from django.db import IntegrityError
 from django.db.models.deletion import ProtectedError
 
-from backlog.models import Item, ItemType, Project, Status
+from backlog.models import STATUS_RULES, Item, ItemType, Project, Status
 
 pytestmark = pytest.mark.django_db
 
@@ -162,3 +162,8 @@ def test_updated_at_written_with_update_fields():
     item.save(update_fields=["title"])
     item.refresh_from_db()
     assert item.updated_at > before
+
+
+def test_every_status_has_a_rule_in_column_order():
+    assert list(STATUS_RULES) == Status.values
+    assert all(rule.strip() for rule in STATUS_RULES.values())
