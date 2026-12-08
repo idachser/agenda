@@ -7,7 +7,7 @@ from mcp import Client
 
 from backlog import services
 from backlog.mcp_server import build_server
-from backlog.models import Item, Note, Status
+from backlog.models import STATUS_RULES, Item, Note, Status
 
 # sync_to_async runs the ORM on its own thread, which cannot see data inside the test's
 # transaction; transactional tests commit for real and flush afterwards.
@@ -68,6 +68,15 @@ async def test_lists_all_tools_with_annotations(client):
     assert tools["add_item"].annotations.destructive_hint is False
     assert "search_items" in tools["add_item"].description
     assert all(tool.description for tool in tools.values())
+
+
+async def test_column_rules_reach_instructions_and_update_item(client):
+    tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+    status = tools["update_item"].input_schema["properties"]["status"]["description"]
+    for rule in STATUS_RULES.values():
+        assert rule in client.instructions
+        assert rule in status
+    assert "in review waits for the user's check by its column" in client.instructions
 
 
 async def test_round_trip(client, blog):

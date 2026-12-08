@@ -17,25 +17,31 @@ from pydantic import Field
 
 from backlog import services
 from backlog.db import call_db
-from backlog.models import Source, Status
+from backlog.models import STATUS_RULES, Source, Status
 from backlog.oauth.provider import AgendaOAuthProvider
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_LIST_LIMIT = 50
 
-INSTRUCTIONS = """\
+
+def _column_rules(separator):
+    return separator.join(f"{status}: {rule}" for status, rule in STATUS_RULES.items())
+
+
+INSTRUCTIONS = f"""\
 Personal backlog of projects and their items (ideas, features, bugs, tasks), shown to the \
-user as a Kanban board with the columns backlog, ready, running, review, done.
+user as a Kanban board with the columns {", ".join(Status.values)}.
 - Projects are addressed by slug; call list_projects to see them.
 - Before add_item, always call search_items to avoid duplicates. If a matching item \
 exists, extend it with add_note or update_item instead of adding a new one.
 - Keep the item's card current while you work on it, so the board shows where things \
-stand: once its open questions are settled and the plan agreed, move it to ready; when \
-implementation starts, to running; when the work is done and waits for the user's check, \
-to review; when it is finished (e.g. committed and deployed, or the user says so), to \
-done. While you wait for a decision of the user, set waiting_for_me and clear it once \
-answered. Keep work_state on the current step, and add a short note at each move.
+stand: move it as the work moves on. The columns mean:
+  - {_column_rules("\n  - ")}
+- While you wait for a decision of the user, set waiting_for_me and clear it once \
+answered. An item in review waits for the user's check by its column: set no flag for \
+that, and clear one set earlier when its question is answered. Keep \
+work_state on the current step, and add a short note at each move.
 - Item keys look like BLOG-12. Responses are compact; call get_item for the summary and \
 notes of one item."""
 
@@ -344,7 +350,10 @@ def _update_item(key, changes):
 @_tool(OVERWRITING)
 async def update_item(
     key: Key,
-    status: Annotated[StatusArg | None, Field(description="Move to this column.")] = None,
+    status: Annotated[
+        StatusArg | None,
+        Field(description=f"Move to this column. Columns:\n- {_column_rules('\n- ')}"),
+    ] = None,
     title: Annotated[str | None, Field(description="New title.")] = None,
     summary: Annotated[
         str | None, Field(description="New summary; replaces the old one completely.")
@@ -371,10 +380,9 @@ async def update_item(
 ) -> dict:
     """Change an item. Omitted fields stay unchanged.
 
-    Move the status when the item is clarified and can start (ready), when work really
-    starts (running), is ready for the user to check (review) or is finished (done). The
-    summary is replaced as a whole: to record progress or a decision, prefer add_note.
-    work_state is a one-line note on where the work stands.
+    Move the status as the work moves on; the status parameter says what each column
+    means. The summary is replaced as a whole: to record progress or a decision, prefer
+    add_note. work_state is a one-line note on where the work stands.
     Returns the compact item.
     """
     changes = {
