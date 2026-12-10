@@ -1,4 +1,4 @@
-{% load backlog_tags %}<div class="card" data-key="{{ item.key }}" style="--project: {{ item.project.color }}">
+{% load backlog_tags %}<div class="card{% if item.stale_for %} stale{% endif %}" data-key="{{ item.key }}" style="--project: {{ item.project.color }}">
   <div class="card-meta">
     <svg class="type-icon type-{{ item.type }}" role="img" aria-label="{{ item.get_type_display }}"><title>{{ item.get_type_display }}</title><use href="#icon-{{ item.type }}"/></svg>
     <span class="key">{{ item.key }}</span>
@@ -8,6 +8,7 @@
   {% if item.work_state %}<div class="work-state">{{ item.work_state|link_keys:key_pattern }}</div>{% endif %}
   <div class="card-foot">
     {% if item.waiting_for_me %}<span class="badge waiting">waiting</span>{% endif %}
+    {% if item.stale_for %}<span class="badge stale" title="Unchanged since {{ item.updated_at|date:'j M Y' }}">{{ item.stale_for|age_label }}</span>{% endif %}
     {% if not current_project %}<span class="project-name">{{ item.project.name }}</span>{% endif %}
     <svg class="source-icon" role="img" aria-label="{{ item.get_source_display }}"><title>{{ item.get_source_display }}</title><use href="#icon-src-{{ item.source }}"/></svg>
   </div>

@@ -1,7 +1,10 @@
+from datetime import timedelta
+
 import pytest
 from django.contrib.auth.models import User
 from django.test import Client
 from django.urls import reverse
+from django.utils import timezone
 from django.utils.html import escape
 
 from backlog import services
@@ -119,6 +122,19 @@ def test_board_shows_columns_counts_and_cards(ui, blog):
     assert item.key in content and "Write post" in content
     assert "--project: #112233" in content
     assert 'aria-label="Chat"' in content and "#icon-src-chat" in content
+
+
+def test_board_dims_stale_cards_with_their_age(ui, blog):
+    stale = add("Old")
+    fresh = add("New")
+    services.update_item(stale.key, status="review", waiting_for_me=True)
+    Item.objects.filter(pk=stale.pk).update(updated_at=timezone.now() - timedelta(days=21))
+    content = ui.get("/").content.decode()
+    assert f'<div class="card stale" data-key="{stale.key}"' in content
+    assert '<span class="badge stale" title="Unchanged since ' in content
+    assert ">3w</span>" in content
+    assert f'<div class="card" data-key="{fresh.key}"' in content
+    assert content.count('class="badge stale"') == 1
 
 
 def test_board_column_heads_open_their_rule(ui, blog):
@@ -735,3 +751,13 @@ def test_item_page_shows_source_icon_and_label(ui, blog):
     content = ui.get(f"/items/{item.key}/").content.decode()
     assert '<use href="#icon-src-claude_code"/>' in content
     assert Source.CLAUDE_CODE.label in content
+
+
+@pytest.mark.parametrize(
+    ("days", "label"),
+    [(0, "0d"), (13, "13d"), (14, "2w"), (59, "8w"), (60, "2mo"), (400, "13mo")],
+)
+def test_age_label(days, label):
+    from backlog.templatetags.backlog_tags import age_label
+
+    assert age_label(timedelta(days=days, hours=5)) == label

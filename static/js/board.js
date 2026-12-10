@@ -91,6 +91,13 @@
     more.querySelector(".more-count").textContent = Math.max(Number(count.textContent) - shown, 1);
   };
 
+  // A move to another column changes the card, so it is no longer stale; the response only
+  // carries counters. Reordering within a column leaves its age alone.
+  const freshen = (card) => {
+    card.classList.remove("stale");
+    card.querySelector(".badge.stale")?.remove();
+  };
+
   const onEnd = (event) => {
     if (event.from === event.to && event.oldIndex === event.newIndex) return;
     const url = board.dataset.moveUrl.replace("__KEY__", encodeURIComponent(event.item.dataset.key));
@@ -103,7 +110,10 @@
         waiting: board.dataset.waiting,
         type: board.dataset.type,
       },
-    }).then(updateMore);
+    }).then(() => {
+      updateMore();
+      if (event.from !== event.to) freshen(event.item);
+    });
   };
 
   board.querySelectorAll(".cards").forEach((list) => {

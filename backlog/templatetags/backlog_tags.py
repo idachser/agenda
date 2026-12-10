@@ -24,3 +24,14 @@ def link_keys(value, pattern):
             for index, part in enumerate(parts)
         )
     )
+
+
+@register.filter
+def age_label(age):
+    """A timedelta as a short label: days under two weeks, weeks under 60 days, then months."""
+    days = age.days
+    if days < 14:
+        return f"{days}d"
+    if days < 60:
+        return f"{days // 7}w"
+    return f"{days // 30}mo"

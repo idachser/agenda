@@ -153,6 +153,8 @@ input[type="color"] { width: 4rem; height: 2.25rem; padding: .15rem; }
   background: var(--bg); border: 1px solid var(--border); border-left: 4px solid var(--project);
   border-radius: 6px; padding: .5rem .6rem; cursor: grab; user-select: none;
 }
+/* :where keeps this at the ghost's specificity, so the ghost rule below still wins. */
+.card.stale:where(:not(:hover, :focus-within)) { opacity: .55; }
 .card.sortable-ghost { opacity: .4; }
 .card.sortable-chosen { box-shadow: 0 4px 12px rgb(0 0 0 / .15); }
 .card-meta, .card-foot { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; font-size: .8rem; color: var(--muted); }
@@ -169,6 +171,7 @@ input[type="color"] { width: 4rem; height: 2.25rem; padding: .15rem; }
 .priority-1 { color: var(--danger); }
 .badge { padding: 0 .35rem; border-radius: 4px; font-size: .75rem; }
 .badge.waiting { color: var(--waiting); background: var(--waiting-bg); }
+.badge.stale { color: var(--muted); background: var(--surface); }
 .source-icon { width: 1rem; height: 1rem; flex: none; margin-left: auto; color: var(--muted); }
 .source-icon.inline { margin-left: 0; vertical-align: -.2em; }
 
