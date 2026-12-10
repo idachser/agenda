@@ -5,7 +5,7 @@ from django.db import IntegrityError
 from django.utils import timezone
 
 from backlog import services
-from backlog.models import STATUS_RULES, Item, Project, Status
+from backlog.models import STALE_AFTER, STATUS_RULES, Item, Project, Status
 from backlog.services import Conflict, InvalidInput, NotFound
 
 pytestmark = pytest.mark.django_db
@@ -509,6 +509,37 @@ def test_board_more_follows_the_slice_not_the_count(blog, monkeypatch):
 def test_board_rejects_bad_done_limit(blog):
     with pytest.raises(InvalidInput):
         services.board(done_limit=0)
+
+
+def board_item(key, now):
+    return next(i for c in services.board(now=now) for i in c["items"] if i.key == key)
+
+
+@pytest.mark.parametrize("status", list(STALE_AFTER))
+def test_board_marks_cards_unchanged_past_their_column_limit(blog, status):
+    item = add()
+    services.update_item(item.key, status=status)
+    now = timezone.now()
+    limit = STALE_AFTER[status]
+    Item.objects.filter(pk=item.pk).update(updated_at=now - limit + timedelta(seconds=1))
+    assert board_item(item.key, now).stale_for is None
+    Item.objects.filter(pk=item.pk).update(updated_at=now - limit)
+    assert board_item(item.key, now).stale_for == limit
+
+
+def test_board_never_marks_done_cards(blog):
+    item = add()
+    services.update_item(item.key, status="done")
+    age(item, days=1000)
+    assert board_item(item.key, timezone.now()).stale_for is None
+
+
+def test_a_note_freshens_a_stale_card(blog):
+    item = add()
+    age(item, days=100)
+    assert board_item(item.key, timezone.now()).stale_for is not None
+    services.add_note(item.key, "Still relevant")
+    assert board_item(item.key, timezone.now()).stale_for is None
 
 
 def test_done_rest_starts_at_the_given_card(blog):

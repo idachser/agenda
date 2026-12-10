@@ -1,8 +1,9 @@
 """Board services."""
 
 from django.db.models import Count, Q
+from django.utils import timezone
 
-from backlog.models import STATUS_RULES, Item, Project, Status
+from backlog.models import STALE_AFTER, STATUS_RULES, Item, Project, Status
 from backlog.services.base import InvalidInput, NotFound
 from backlog.services.items import _get_item, list_items
 
@@ -16,13 +17,23 @@ def column_counts(project=None, waiting_for_me=None, type=None):
     return {status: counts.get(status, 0) for status in Status.values}
 
 
-def board(project=None, waiting_for_me=None, type=None, done_limit=DONE_LIMIT):
+def _stale_for(item, now):
+    """How long the item has gone unchanged, once that reaches its column's limit; else None."""
+    limit = STALE_AFTER.get(item.status)
+    if limit is None:
+        return None
+    age = now - item.updated_at
+    return age if age >= limit else None
+
+
+def board(project=None, waiting_for_me=None, type=None, done_limit=DONE_LIMIT, now=None):
     """Columns in status order; Done shows only its first `done_limit` cards.
 
     Each column is a dict with status, label, rule (what the column means), items and count
     (the full count). Done also carries `more` (hidden cards) and `next_key`, the first
     hidden card, which the UI uses as the drop anchor below the visible cards and as the
-    start of "show more".
+    start of "show more". Every item gets `stale_for`: how long it has gone unchanged once
+    that reaches its column's STALE_AFTER, else None.
     """
     if isinstance(done_limit, bool) or not isinstance(done_limit, int) or done_limit < 1:
         raise InvalidInput(f"done_limit must be a positive integer, got {done_limit!r}.")
@@ -33,8 +44,11 @@ def board(project=None, waiting_for_me=None, type=None, done_limit=DONE_LIMIT):
         by_status[item.status].append(item)
     done = list(items.filter(status=Status.DONE)[: done_limit + 1])
     by_status[Status.DONE] = done[:done_limit]
+    now = now or timezone.now()
     columns = []
     for status, label in Status.choices:
+        for item in by_status[status]:
+            item.stale_for = _stale_for(item, now)
         column = {
             "status": status,
             "label": label,

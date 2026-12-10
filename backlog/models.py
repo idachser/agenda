@@ -1,3 +1,5 @@
+from datetime import timedelta
+
 from django.core.exceptions import ValidationError
 from django.core.validators import MinValueValidator, RegexValidator
 from django.db import models, transaction
@@ -31,6 +33,14 @@ STATUS_RULES = {
     Status.RUNNING: "Work is under way (implementation has started) and not finished yet.",
     Status.REVIEW: "Work done, waiting for the user's check: review, testing or an OK to commit.",
     Status.DONE: "Finished, e.g. committed and deployed, or the user says it is done.",
+}
+
+# How long a card may go unchanged before the board dims it; Done cards never are.
+STALE_AFTER = {
+    Status.BACKLOG: timedelta(days=90),
+    Status.READY: timedelta(days=30),
+    Status.RUNNING: timedelta(days=14),
+    Status.REVIEW: timedelta(days=7),
 }
 
 
