@@ -166,6 +166,11 @@ def move_item(key, status, before_key=None):
         if before.status != status:
             raise InvalidInput(f"Anchor {before.key} is in {before.status!r}, not in {status!r}.")
     item.position = _make_room(status, exclude_pk=item.pk, before=before)
+    if status == item.status:
+        # Item.save always writes updated_at, but reordering is not work on the card: the
+        # board would stop flagging a stale card as soon as it is reprioritised.
+        Item.objects.filter(pk=item.pk).update(position=item.position)
+        return item
     item.status = status
     item.save(update_fields=["status", "position"])
     return item

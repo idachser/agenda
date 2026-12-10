@@ -240,6 +240,18 @@ def test_move_leaves_neighbours_updated_at(five):
         assert Item.objects.get(key=key).updated_at == stamp
 
 
+def test_move_within_column_keeps_updated_at(five):
+    stamp = age(Item.objects.get(key="BLOG-1"))
+    services.move_item("BLOG-1", "backlog", before_key="BLOG-4")
+    assert Item.objects.get(key="BLOG-1").updated_at == stamp
+
+
+def test_move_to_another_column_bumps_updated_at(five):
+    stamp = age(Item.objects.get(key="BLOG-1"))
+    services.move_item("BLOG-1", "ready")
+    assert Item.objects.get(key="BLOG-1").updated_at > stamp
+
+
 def test_move_handles_tied_positions(blog):
     for _ in range(3):
         add()
