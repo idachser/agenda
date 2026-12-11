@@ -33,6 +33,10 @@ INSTRUCTIONS = f"""\
 Personal backlog of projects and their items (ideas, features, bugs, tasks), shown to the \
 user as a Kanban board with the columns {", ".join(Status.values)}.
 - Projects are addressed by slug; call list_projects to see them.
+- If it is unclear which project something belongs to, ask the user, suggesting the \
+likely project or the inbox (slug inbox) for items that belong to no project yet. Put an \
+item in the inbox without asking only when the user says so. Once an inbox item gets its \
+project, move it there with update_item(project=...).
 - Before add_item, always call search_items to avoid duplicates. If a matching item \
 exists, extend it with add_note or update_item instead of adding a new one.
 - Keep the item's card current while you work on it, so the board shows where things \
@@ -53,6 +57,15 @@ OptionalProject = Annotated[
     str | None, Field(description="Project slug from list_projects; omit for all projects.")
 ]
 Key = Annotated[str, Field(description="Item key, e.g. BLOG-12.")]
+TargetProject = Annotated[
+    str | None,
+    Field(
+        description=(
+            "Move the item to this project (slug from list_projects). It gets the next key "
+            "there; the old key keeps working."
+        )
+    ),
+]
 Limit = Annotated[
     int, Field(ge=1, le=services.MAX_LIMIT, description="Maximum number of items, 1-100.")
 ]
@@ -327,6 +340,7 @@ def _get_item(key):
         "created_at": _iso(item.created_at),
         "updated_at": _iso(item.updated_at),
         "done_at": _iso(item.done_at),
+        "previous_keys": [alias.key for alias in item.key_aliases.all()],
         "notes": [
             {"author": note.author, "text": note.text, "created_at": _iso(note.created_at)}
             for note in item.notes.all()
@@ -377,6 +391,7 @@ async def update_item(
             )
         ),
     ] = None,
+    project: TargetProject = None,
 ) -> dict:
     """Change an item. Omitted fields stay unchanged.
 
@@ -393,6 +408,7 @@ async def update_item(
             "summary": summary,
             "waiting_for_me": waiting_for_me,
             "work_state": work_state,
+            "project": project,
         }.items()
         if value is not None
     }

@@ -253,3 +253,22 @@ async def test_done_status_through_update(client, blog):
     detail = await call(client, "get_item", key="BLOG-1")
     assert detail["status"] == Status.DONE
     assert detail["done_at"] is not None
+
+
+async def test_update_item_moves_to_another_project(client, blog):
+    tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+    project = tools["update_item"].input_schema["properties"]["project"]
+    assert "old key keeps working" in project["description"]
+    assert "inbox" in client.instructions and "update_item(project=" in client.instructions
+
+    await add(client, project="inbox")
+    moved = await call(client, "update_item", key="INBOX-1", project="django-blog")
+    assert moved == {
+        "key": "BLOG-1",
+        "title": "Something",
+        "status": "backlog",
+        "project": "django-blog",
+    }
+    item = await call(client, "get_item", key="INBOX-1")
+    assert (item["key"], item["previous_keys"]) == ("BLOG-1", ["INBOX-1"])
+    assert (await call(client, "get_item", key="BLOG-1"))["previous_keys"] == ["INBOX-1"]
