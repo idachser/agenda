@@ -4,11 +4,11 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-Personal backlog system: Claude (claude.ai chat, iOS, Claude Code) stores projects, ideas, features and bugs via an MCP server; a Django Kanban UI shows them. `SPEC.md` is the requirements (German), `plans/PLAN.md` is the plan of the remaining steps with per-step subplans (local only: `plans/` is gitignored). Read both before starting a step. `plans/archive/` holds finished plans (`PLAN-phase1-mvp.md`: steps 0–7 and 9 with all decisions and critique; `PLAN-phase1-rollout-cards.md`: Docker move, server rollout, OAuth, AGENDA-2…4; `PLAN-services-type-filter.md`: the services package split, AGENDA-6; `PLAN-board-overview.md`: column rules, AGENDA-9); don't read them unless a question needs that history. Phase 2 (ACP client) is out of scope — do not build it.
+Personal backlog system: Claude (claude.ai chat, iOS, Claude Code) stores projects, ideas, features and bugs via an MCP server; a Django Kanban UI shows them. `SPEC.md` is the requirements (German), `plans/PLAN.md` is the plan of the remaining steps with per-step subplans (local only: `plans/` is gitignored). Read both before starting a step. `plans/archive/` holds finished plans with their decisions and critique; don't read them unless a question needs that history. Phase 2 (ACP client) is out of scope — do not build it.
 
 ## Workflow
 
-- Work step by step from `plans/PLAN.md`. Before each step, write its subplan into `plans/PLAN.md` under that step, get it critiqued by Codex (`codex exec -s read-only`), then wait for user approval before coding.
+- Work step by step from `plans/PLAN.md`. Each step starts with its specification (what the feature does, open questions settled with the user) under the step in `plans/PLAN.md`; only once the user agrees to it, write the subplan below it (in plan mode), get it critiqued by Codex (`codex exec -s read-only`), then wait for user approval before coding.
 - After implementing: tests + ruff, then review with `/code-review` and `codex review` (Codex is read-only, never lets it edit). Codex is not bound by the secrets rule or hook, so every Codex prompt must forbid opening `.env*` other than `.env.example`. Present findings merged, marking agreement/disagreement.
 - Several small logical commits per step, made only after review and the user's OK. Work on `main` (user's explicit choice for this repo).
 - Settings read `.env` in the repo root (gitignored; `.env.example` documents the variables). Agents never open it, exclude `.env*` from repo-wide searches (`grep -r --exclude='.env*'`), and never run `manage.py diffsettings` or `shell`, `docker compose config`, `docker inspect` or `docker compose exec … env`, which expose its values.
