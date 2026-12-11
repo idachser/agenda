@@ -33,6 +33,17 @@ class ItemEditForm(forms.Form):
     work_state = forms.CharField(
         max_length=80, required=False, show_hidden_initial=True, label="Work state"
     )
+    project = forms.ChoiceField(show_hidden_initial=True)
+
+    def __init__(self, *args, projects, **kwargs):
+        super().__init__(*args, **kwargs)
+        choices = [(p.slug, p.name) for p in projects]
+        # The project the form was opened with stays a valid choice even if it was archived
+        # since, so saving other fields does not fail on the unchanged project.
+        opened_with = self.data.get(self.add_initial_prefix("project"))
+        if opened_with and opened_with not in {slug for slug, _ in choices}:
+            choices.append((opened_with, opened_with))
+        self.fields["project"].choices = choices
 
 
 class ItemCreateForm(forms.Form):

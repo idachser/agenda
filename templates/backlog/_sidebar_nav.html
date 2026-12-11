@@ -1,6 +1,12 @@
 <nav id="sidebar-nav"{% if oob %} hx-swap-oob="true"{% endif %}>
   <a href="{% url 'board' %}?waiting=1{% if type_query %}&amp;{{ type_query }}{% endif %}" class="side-link{% if waiting %} active{% endif %}">Waiting for you <span class="count">{{ sidebar.waiting }}</span></a>
   <a href="{% url 'board' %}{% if type_query %}?{{ type_query }}{% endif %}" class="side-link{% if not current_project and not waiting %} active{% endif %}">All projects</a>
+  {% if sidebar.inbox %}
+    <a href="{% url 'board' %}?project={{ sidebar.inbox.slug|urlencode }}{% if type_query %}&amp;{{ type_query }}{% endif %}" class="side-link{% if current_project.pk == sidebar.inbox.pk %} active{% endif %}">
+      <span class="dot" style="--project: {{ sidebar.inbox.color }}"></span>{{ sidebar.inbox.name }}
+      <span class="count">{{ sidebar.inbox.open_count }}</span>
+    </a>
+  {% endif %}
   <div class="side-heading-row">
     <h2 class="side-heading">Projects</h2>
     <a class="add-project" href="{% url 'project_create' %}" title="New project" aria-label="New project">+</a>

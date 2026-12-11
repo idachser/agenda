@@ -408,6 +408,7 @@ def edit(item, **changes):
     data = {"title": item.title, "summary": item.summary, "status": item.status}
     data["priority"] = "" if item.priority is None else str(item.priority)
     data["work_state"] = item.work_state
+    data["project"] = item.project.slug
     initial = {f"initial-{name}": value for name, value in data.items()}
     if item.waiting_for_me:
         data["waiting_for_me"] = initial["initial-waiting_for_me"] = "on"
@@ -756,3 +757,64 @@ def test_age_label(days, label):
     from backlog.templatetags.backlog_tags import age_label
 
     assert age_label(timedelta(days=days, hours=5)) == label
+
+
+# --- inbox and moving to another project ---
+
+
+def test_sidebar_shows_the_inbox_above_projects(ui, blog):
+    add(project="inbox")
+    content = ui.get("/?project=inbox").content.decode()
+    inbox = content.index('href="/?project=inbox" class="side-link active"')
+    assert content.index("All projects") < inbox < content.index('<h2 class="side-heading">')
+    assert content.count('class="side-link active"') == 1
+
+
+def test_new_item_offers_the_inbox_first(ui, blog):
+    content = ui.get("/items/new/").content.decode()
+    assert content.index('value="inbox"') < content.index('value="django-blog"')
+
+
+def test_edit_moves_the_item_to_another_project(ui, blog):
+    item = add(project="inbox")
+    response = ui.post(f"/items/{item.key}/", edit(item, project="django-blog"))
+    assert response["Location"] == "/items/BLOG-1/"
+    content = ui.get("/items/BLOG-1/").content.decode()
+    assert "<dt>Previous keys</dt><dd>INBOX-1</dd>" in content
+
+
+def test_old_key_redirects_to_the_current_one(ui, blog):
+    item = add(project="inbox")
+    services.update_item(item.key, project="django-blog")
+    response = ui.get("/items/inbox-1/")
+    assert (response.status_code, response["Location"]) == (302, "/items/BLOG-1/")
+    response = ui.post("/items/INBOX-1/notes/", {"text": "Mine"})
+    assert response["Location"] == "/items/BLOG-1/#notes"
+
+
+def test_post_to_an_old_key_saves_the_edits(ui, blog):
+    item = add(project="inbox")
+    stale = edit(item, title="Renamed")
+    services.update_item(item.key, project="django-blog")
+    response = ui.post("/items/INBOX-1/", stale)
+    assert response["Location"] == "/items/BLOG-1/"
+    item.refresh_from_db()
+    assert (item.key, item.title) == ("BLOG-1", "Renamed")
+
+
+def test_edit_keeps_a_project_archived_meanwhile(ui, blog):
+    item = add()
+    data = edit(item, title="Renamed")
+    Project.objects.filter(pk=blog.pk).update(archived=True)
+    assert ui.post(f"/items/{item.key}/", data).status_code == 302
+    item.refresh_from_db()
+    assert (item.key, item.title) == ("BLOG-1", "Renamed")
+
+
+def test_edit_keeps_a_move_made_meanwhile(ui, blog):
+    item = add(project="inbox")
+    data = edit(item, title="Renamed")
+    services.update_item(item.key, project="django-blog")
+    ui.post(f"/items/{item.key}/", data)
+    item.refresh_from_db()
+    assert (item.key, item.title) == ("BLOG-1", "Renamed")

@@ -12,6 +12,7 @@
   </header>
   <dl class="facts">
     {% if item.work_state %}<dt>Work state</dt><dd>{{ item.work_state|link_keys:key_pattern }}</dd>{% endif %}
+    {% with previous=item.key_aliases.all %}{% if previous %}<dt>Previous keys</dt><dd>{{ previous|join:", " }}</dd>{% endif %}{% endwith %}
     <dt>Source</dt><dd><svg class="source-icon inline" aria-hidden="true" focusable="false"><use href="#icon-src-{{ item.source }}"/></svg> {{ item.get_source_display }}{% if item.source_ref %} · {{ item.source_ref }}{% endif %}</dd>
     <dt>Created</dt><dd>{{ item.created_at|date:"Y-m-d H:i" }}</dd>
     <dt>Updated</dt><dd>{{ item.updated_at|date:"Y-m-d H:i" }}</dd>
@@ -32,6 +33,7 @@
         {% include "backlog/_field.html" with field=form.priority %}
       </div>
       {% include "backlog/_field.html" with field=form.work_state %}
+      {% include "backlog/_field.html" with field=form.project %}
       <label class="check">{{ form.waiting_for_me }} {{ form.waiting_for_me.label }}</label>
       <button class="button primary" type="submit">Save</button>
     </form>

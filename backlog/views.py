@@ -151,19 +151,22 @@ def item_detail(request, key):
         return _service_error(exc)
     status = 200
     if request.method == "POST":
-        form = ItemEditForm(request.POST, initial=_edit_initial(item))
+        # A POST to an old key is saved here: redirecting it would drop the edits.
+        form = _edit_form(item, request.POST)
         if form.is_valid():
             changes = {name: form.cleaned_data[name] for name in form.changed_data}
             try:
                 if changes:
-                    services.update_item(item.key, **changes)
+                    item = services.update_item(item.key, **changes)
             except services.ServiceError as exc:
                 form.add_error(None, str(exc))
             else:
                 return redirect("item_detail", item.key)
         status = 400
+    elif key.upper() != item.key:
+        return redirect("item_detail", item.key)
     else:
-        form = ItemEditForm(initial=_edit_initial(item))
+        form = _edit_form(item)
     return render(
         request,
         "backlog/item_detail.html",
@@ -178,7 +181,7 @@ def note_create(request, key):
     form = NoteForm(request.POST)
     form.is_valid()
     try:
-        services.add_note(key, form.cleaned_data.get("text", ""), author=Author.ME)
+        note = services.add_note(key, form.cleaned_data.get("text", ""), author=Author.ME)
     except services.ServiceError as exc:
         if isinstance(exc, services.NotFound):
             raise Http404(str(exc)) from exc
@@ -187,21 +190,26 @@ def note_create(request, key):
         return render(
             request,
             "backlog/item_detail.html",
-            {"item": item, "form": ItemEditForm(initial=_edit_initial(item)), "note_form": form},
+            {"item": item, "form": _edit_form(item), "note_form": form},
             status=400,
         )
-    return redirect(reverse("item_detail", args=[key.upper()]) + "#notes")
+    return redirect(reverse("item_detail", args=[note.item.key]) + "#notes")
 
 
-def _edit_initial(item):
-    return {
+def _edit_form(item, data=None):
+    projects = services.list_projects()
+    if item.project not in projects:
+        projects.append(item.project)
+    initial = {
         "title": item.title,
         "summary": item.summary,
         "status": item.status,
         "priority": item.priority,
         "waiting_for_me": item.waiting_for_me,
         "work_state": item.work_state,
+        "project": item.project.slug,
     }
+    return ItemEditForm(data, initial=initial, projects=projects)
 
 
 @login_required
@@ -225,7 +233,7 @@ def item_create(request):
     return render(
         request,
         "backlog/item_new.html",
-        {"form": form, "projects": projects, "next": next_url},
+        {"form": form, "next": next_url},
         status=status,
     )
 
