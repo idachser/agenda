@@ -3,7 +3,7 @@
 from django.db.models import Case, F, IntegerField, Max, Q, Value, When
 from django.utils import timezone
 
-from backlog.models import Author, Item, ItemType, Note, Source, Status
+from backlog.models import Author, Item, ItemKeyAlias, ItemType, Note, Source, Status, allocate_key
 from backlog.services.base import UNSET, InvalidInput, NotFound, mutation
 from backlog.services.projects import _get_project
 from backlog.services.validation import _bool, _choice, _limit, _priority, _text, _validate
@@ -26,6 +26,11 @@ def _get_item(key, queryset=None):
     queryset = Item.objects.select_related("project") if queryset is None else queryset
     try:
         return queryset.get(key=key)
+    except Item.DoesNotExist:
+        pass
+    # A key the item had before it moved to another project; the live key always wins.
+    try:
+        return queryset.get(key_aliases__key=key)
     except Item.DoesNotExist:
         raise NotFound(f"No item with key {key!r}.") from None
 
@@ -96,7 +101,9 @@ def add_item(project, title, summary, type, priority=None, source=Source.UI, sou
 
 
 def get_item(key):
-    return _get_item(key, Item.objects.select_related("project").prefetch_related("notes"))
+    return _get_item(
+        key, Item.objects.select_related("project").prefetch_related("notes", "key_aliases")
+    )
 
 
 @mutation
@@ -109,14 +116,17 @@ def update_item(
     priority=UNSET,
     waiting_for_me=UNSET,
     work_state=UNSET,
+    project=UNSET,
 ):
-    fields = (status, title, summary, priority, waiting_for_me, work_state)
+    fields = (status, title, summary, priority, waiting_for_me, work_state, project)
     if all(value is UNSET for value in fields):
         raise InvalidInput(
             "Nothing to update; pass at least one of status, title, summary, priority, "
-            "waiting_for_me, work_state."
+            "waiting_for_me, work_state, project."
         )
     item = _get_item(key)
+    if project is not UNSET:
+        _change_project(item, project)
     if title is not UNSET:
         item.title = _text(title, "title", required=True)
     if summary is not UNSET:
@@ -141,6 +151,18 @@ def update_item(
         item.position = _make_room(item.status, exclude_pk=item.pk, at_start=True)
     item.save()
     return item
+
+
+def _change_project(item, slug):
+    """Give the item the next key of another project; its old key keeps finding it."""
+    project = _get_project(slug)
+    if project.pk == item.project_id:
+        return
+    if project.archived:
+        raise InvalidInput(f"Project {project.slug!r} is archived; pick an active project.")
+    ItemKeyAlias.objects.create(key=item.key, item=item)
+    item.project = project
+    item.number, item.key = allocate_key(project.pk)
 
 
 @mutation
@@ -201,14 +223,19 @@ def search_items(query, project=None, limit=20, include_archived=False) -> list[
     query = _text(query, "query", required=True)
     words = query.split()
     limit = _limit(limit)
-    items = _scoped_items(project, include_archived)
+    scoped = _scoped_items(project, include_archived)
+    items = scoped
     for word in words:
         items = items.filter(
             Q(title__icontains=word) | Q(summary__icontains=word) | Q(key__icontains=word)
         )
     results = list(items.order_by("-updated_at", "-id")[:limit])
     # A key like BLOG-1 also matches BLOG-10..19 as a substring; the exact one goes first.
-    exact = items.filter(key=query.upper()).first() if len(words) == 1 else None
+    # So does an item whose old key it is, which the words alone do not find.
+    exact = None
+    if len(words) == 1:
+        key = query.upper()
+        exact = items.filter(key=key).first() or scoped.filter(key_aliases__key=key).first()
     if exact is not None:
         results = [exact, *(item for item in results if item.pk != exact.pk)][:limit]
     return results

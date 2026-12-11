@@ -1,6 +1,19 @@
 from django.contrib import admin
 
-from backlog.models import ApiToken, Item, Note, OAuthClient, OAuthToken, Project
+from backlog.models import (
+    INBOX_SLUG,
+    ApiToken,
+    Item,
+    ItemKeyAlias,
+    Note,
+    OAuthClient,
+    OAuthToken,
+    Project,
+)
+
+
+def _is_inbox(obj):
+    return obj is not None and obj.slug == INBOX_SLUG
 
 
 @admin.register(Project)
@@ -13,9 +26,30 @@ class ProjectAdmin(admin.ModelAdmin):
 
     def get_readonly_fields(self, request, obj=None):
         fields = list(super().get_readonly_fields(request, obj))
-        if obj is not None and obj.items.exists():
+        if _is_inbox(obj):
+            fields += ["slug", "key_prefix", "archived"]
+        elif obj is not None and obj.items.exists():
             fields.append("key_prefix")
         return fields
+
+    def get_prepopulated_fields(self, request, obj=None):
+        # A prepopulated field must be in the form; the Inbox's slug is read-only.
+        return {} if _is_inbox(obj) else super().get_prepopulated_fields(request, obj)
+
+    def has_delete_permission(self, request, obj=None):
+        # Bulk delete checks this per object too.
+        return not _is_inbox(obj) and super().has_delete_permission(request, obj)
+
+
+class KeyAliasInline(admin.TabularInline):
+    model = ItemKeyAlias
+    extra = 0
+    fields = ["key", "created_at"]
+    readonly_fields = fields
+    verbose_name = "previous key"
+
+    def has_add_permission(self, request, obj=None):
+        return False
 
 
 class NoteInline(admin.TabularInline):
@@ -38,16 +72,20 @@ class ItemAdmin(admin.ModelAdmin):
         "updated_at",
     ]
     list_filter = ["project", "status", "type", "source", "waiting_for_me"]
-    search_fields = ["key", "title", "summary"]
+    search_fields = ["key", "title", "summary", "key_aliases__key"]
     list_select_related = ["project"]
     readonly_fields = ["key", "number", "done_at", "created_at", "updated_at"]
-    inlines = [NoteInline]
+    inlines = [KeyAliasInline, NoteInline]
 
     def get_readonly_fields(self, request, obj=None):
         fields = list(super().get_readonly_fields(request, obj))
         if obj is not None:
             fields.append("project")
         return fields
+
+    def get_inlines(self, request, obj):
+        # A new item has no previous keys.
+        return self.inlines if obj is not None else [NoteInline]
 
 
 @admin.register(Note)

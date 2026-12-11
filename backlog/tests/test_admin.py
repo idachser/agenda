@@ -1,6 +1,6 @@
 import pytest
 
-from backlog.models import ApiToken, Item, Project
+from backlog.models import ApiToken, Item, ItemKeyAlias, Project
 
 pytestmark = pytest.mark.django_db
 
@@ -49,6 +49,8 @@ def test_admin_save_of_done_item_clears_work_state(admin_client):
             "source": "ui",
             "source_ref": "",
             "position": 0,
+            "key_aliases-TOTAL_FORMS": 0,
+            "key_aliases-INITIAL_FORMS": 0,
             "notes-TOTAL_FORMS": 0,
             "notes-INITIAL_FORMS": 0,
         },
@@ -90,3 +92,40 @@ def test_api_token_admin_hides_hash_and_blocks_add(admin_client):
     response = admin_client.post(f"/admin/backlog/apitoken/{token.pk}/delete/", {"post": "yes"})
     assert response.status_code == 302
     assert not ApiToken.objects.exists()
+
+
+def test_inbox_can_be_edited_but_not_renamed_archived_or_deleted(admin_client):
+    inbox = Project.objects.get(slug="inbox")
+    url = f"/admin/backlog/project/{inbox.pk}/change/"
+    content = admin_client.get(url).content.decode()
+    for field in ("slug", "key_prefix", "archived"):
+        assert f'name="{field}"' not in content
+    assert f'href="/admin/backlog/project/{inbox.pk}/delete/"' not in content
+
+    response = admin_client.post(
+        url,
+        {"name": "Someday", "description": "", "color": "#123456"},
+    )
+    assert response.status_code == 302, response.context["adminform"].errors
+    inbox.refresh_from_db()
+    assert (inbox.name, inbox.color, inbox.slug, inbox.archived) == (
+        "Someday",
+        "#123456",
+        "inbox",
+        False,
+    )
+
+    response = admin_client.post(
+        "/admin/backlog/project/",
+        {"action": "delete_selected", "_selected_action": [inbox.pk], "post": "yes"},
+    )
+    assert response.status_code == 403
+    assert Project.objects.filter(slug="inbox").exists()
+
+
+def test_item_admin_shows_and_searches_previous_keys(admin_client):
+    project = Project.objects.create(name="Django Blog", slug="django-blog")
+    item = Item.objects.create(project=project, title="Dark mode", type="idea")
+    ItemKeyAlias.objects.create(key="INBOX-7", item=item)
+    assert "INBOX-7" in admin_client.get(f"/admin/backlog/item/{item.pk}/change/").content.decode()
+    assert "Dark mode" in admin_client.get("/admin/backlog/item/?q=INBOX-7").content.decode()

@@ -11,7 +11,7 @@ from backlog.models import STATUS_RULES, Item, Note, Status
 
 # sync_to_async runs the ORM on its own thread, which cannot see data inside the test's
 # transaction; transactional tests commit for real and flush afterwards.
-pytestmark = [pytest.mark.anyio, pytest.mark.django_db(transaction=True)]
+pytestmark = [pytest.mark.anyio, pytest.mark.django_db(transaction=True, serialized_rollback=True)]
 
 TOOLS = {
     "list_projects",
@@ -82,7 +82,8 @@ async def test_column_rules_reach_instructions_and_update_item(client):
 async def test_round_trip(client, blog):
     assert blog == {"slug": "django-blog", "name": "Django Blog", "key_prefix": "BLOG"}
     projects = await call(client, "list_projects")
-    assert projects["projects"][0]["description"] == "My blog"
+    assert [p["slug"] for p in projects["projects"]] == ["inbox", "django-blog"]
+    assert projects["projects"][1]["description"] == "My blog"
 
     item = await add(client, "Dark mode", summary="Readers asked for it", priority=2)
     assert item == {

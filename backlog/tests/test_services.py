@@ -5,7 +5,7 @@ from django.db import IntegrityError
 from django.utils import timezone
 
 from backlog import services
-from backlog.models import STALE_AFTER, STATUS_RULES, Item, Project, Status
+from backlog.models import STALE_AFTER, STATUS_RULES, Item, ItemKeyAlias, Project, Status
 from backlog.services import Conflict, InvalidInput, NotFound
 
 pytestmark = pytest.mark.django_db
@@ -85,8 +85,9 @@ def test_create_project_integrity_error_is_conflict(monkeypatch):
 
 def test_list_projects_hides_archived(blog, shop):
     Project.objects.filter(pk=shop.pk).update(archived=True)
-    assert services.list_projects() == [blog]
-    assert services.list_projects(include_archived=True) == [blog, shop]
+    inbox = Project.objects.get(slug="inbox")
+    assert services.list_projects() == [inbox, blog]
+    assert services.list_projects(include_archived=True) == [inbox, blog, shop]
 
 
 # --- add_item ---
@@ -100,7 +101,7 @@ def test_add_item_goes_to_top_of_backlog(blog):
 
 
 def test_add_item_unknown_project_lists_available(blog, shop):
-    with pytest.raises(NotFound, match="Available projects: django-blog, shop"):
+    with pytest.raises(NotFound, match="Available projects: django-blog, inbox, shop"):
         add("blg")
 
 
@@ -653,3 +654,109 @@ def test_work_state_survives_other_status_moves(blog):
 
 def test_all_exports_exist():
     assert [name for name in services.__all__ if not hasattr(services, name)] == []
+
+
+# --- moving to another project ---
+
+
+def test_move_to_project_gives_a_new_key_and_keeps_the_rest(blog, shop):
+    item = add(project="inbox", priority=2)
+    services.add_note(item.key, "First thought")
+    services.update_item(item.key, status=Status.RUNNING, work_state="drafting")
+    before = Item.objects.get(pk=item.pk)
+
+    moved = services.update_item(item.key, project="shop")
+
+    assert (moved.key, moved.project, moved.number) == ("SHOP-1", shop, 1)
+    after = Item.objects.get(pk=item.pk)
+    assert (after.status, after.position, after.priority, after.work_state) == (
+        before.status,
+        before.position,
+        2,
+        "drafting",
+    )
+    assert after.created_at == before.created_at
+    assert after.updated_at > before.updated_at
+    assert [note.text for note in after.notes.all()] == ["First thought"]
+    assert add(project="inbox").key == "INBOX-2"
+
+
+def test_old_keys_keep_finding_the_item(blog, shop):
+    item = add(project="inbox")
+    services.update_item("INBOX-1", project="shop")
+    services.update_item("inbox-1", project="django-blog")
+
+    assert services.get_item("INBOX-1").key == "BLOG-1"
+    assert services.get_item("SHOP-1").pk == item.pk
+    assert [alias.key for alias in services.get_item("BLOG-1").key_aliases.all()] == [
+        "INBOX-1",
+        "SHOP-1",
+    ]
+    assert services.update_item("SHOP-1", title="Renamed").key == "BLOG-1"
+    assert services.add_note("INBOX-1", "Still here").item.key == "BLOG-1"
+    assert services.move_item("INBOX-1", Status.READY).status == Status.READY
+
+
+def test_move_to_the_same_project_is_a_no_op(blog):
+    item = add()
+    Project.objects.filter(pk=blog.pk).update(archived=True)
+    assert services.update_item(item.key, project="django-blog").key == "BLOG-1"
+    assert not item.key_aliases.exists()
+
+
+def test_move_to_an_archived_project_is_rejected(blog, shop):
+    item = add()
+    Project.objects.filter(pk=shop.pk).update(archived=True)
+    with pytest.raises(InvalidInput, match="archived"):
+        services.update_item(item.key, project="shop", title="Not saved either")
+    item.refresh_from_db()
+    assert (item.key, item.title) == ("BLOG-1", "Something")
+    assert not item.key_aliases.exists()
+
+
+def test_move_to_an_unknown_project_is_rejected(blog):
+    item = add()
+    with pytest.raises(NotFound, match="Unknown project"):
+        services.update_item(item.key, project="nope")
+
+
+def test_live_key_wins_over_an_old_one(blog):
+    item = add()
+    other = add()
+    ItemKeyAlias.objects.create(key=other.key, item=item)
+    assert services.get_item(other.key).pk == other.pk
+
+
+def test_search_finds_an_old_key(blog, shop):
+    add(project="shop", title="Unrelated")
+    item = add(project="inbox", title="Moved")
+    services.update_item(item.key, project="shop")
+    assert [found.key for found in services.search_items("INBOX-1")] == ["SHOP-2"]
+    assert services.search_items("INBOX-1", project="django-blog") == []
+
+
+def test_sidebar_lists_the_inbox_apart(blog):
+    add(project="inbox")
+    sidebar = services.sidebar()
+    assert (sidebar["inbox"].slug, sidebar["inbox"].open_count) == ("inbox", 1)
+    assert [project.slug for project in sidebar["projects"]] == ["django-blog"]
+
+
+def test_failed_move_leaves_no_trace(blog, shop):
+    item = add()
+    with pytest.raises(InvalidInput):
+        services.update_item(item.key, project="shop", status="bogus")
+    item.refresh_from_db()
+    assert (item.key, item.project) == ("BLOG-1", blog)
+    assert not ItemKeyAlias.objects.exists()
+    assert add(project="shop").key == "SHOP-1"
+
+
+def test_move_there_and_back(blog, shop):
+    item = add()
+    services.update_item("BLOG-1", project="shop")
+    back = services.update_item("SHOP-1", project="django-blog")
+    assert back.key == "BLOG-2"
+    for key in ("BLOG-1", "SHOP-1", "BLOG-2"):
+        assert services.get_item(key).pk == item.pk
+    assert list(item.key_aliases.values_list("key", flat=True)) == ["BLOG-1", "SHOP-1"]

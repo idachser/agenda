@@ -61,6 +61,9 @@ class Priority(models.IntegerChoices):
     LOW = 3, "Low"
 
 
+INBOX_SLUG = "inbox"
+
+
 class Project(models.Model):
     name = models.CharField(max_length=100)
     slug = models.SlugField(unique=True)
@@ -97,7 +100,10 @@ class Project(models.Model):
         if not self.key_prefix:
             others = Project.objects.exclude(pk=self.pk)
             self.key_prefix = derive_key_prefix(
-                self.slug, lambda prefix: others.filter(key_prefix=prefix).exists()
+                self.slug,
+                lambda prefix: (
+                    others.filter(key_prefix=prefix).exists() or _prefix_in_old_keys(prefix)
+                ),
             )
         if not self._state.adding:
             # next_number is only ever advanced by Item.save() via a queryset update; writing
@@ -109,13 +115,42 @@ class Project(models.Model):
         super().save(**kwargs)
 
     def clean(self):
-        if self._state.adding or not self.items.exists():
+        stored = None
+        if not self._state.adding:
+            stored = Project.objects.filter(pk=self.pk).values("slug", "key_prefix").first()
+        if stored is not None and stored["slug"] == INBOX_SLUG:
+            if self.slug != INBOX_SLUG:
+                raise ValidationError({"slug": "The Inbox keeps its slug."})
+            if self.archived:
+                raise ValidationError({"archived": "The Inbox cannot be archived."})
+        prefix_changed = stored is None or stored["key_prefix"] != self.key_prefix
+        if self.key_prefix and prefix_changed and _prefix_in_old_keys(self.key_prefix):
+            raise ValidationError(
+                {"key_prefix": "Old keys of items moved to other projects still use this prefix."}
+            )
+        if stored is None or not self.items.exists():
             return
-        stored = Project.objects.filter(pk=self.pk).values_list("key_prefix", flat=True).first()
-        if stored != self.key_prefix:
+        if stored["key_prefix"] != self.key_prefix:
             raise ValidationError(
                 {"key_prefix": "The key prefix cannot change once the project has items."}
             )
+
+
+def _prefix_in_old_keys(prefix):
+    # A moved item's old key must never be handed out again, or it would open another card.
+    return ItemKeyAlias.objects.filter(key__startswith=f"{prefix}-").exists()
+
+
+def allocate_key(project_id):
+    """Take the project's next item number and return (number, key); call in a transaction."""
+    # Increment first, then read: the UPDATE takes the write lock, which makes allocation
+    # atomic on SQLite too, where select_for_update is a no-op.
+    Project.objects.filter(pk=project_id).update(next_number=F("next_number") + 1)
+    prefix, next_number = Project.objects.values_list("key_prefix", "next_number").get(
+        pk=project_id
+    )
+    number = next_number - 1
+    return number, f"{prefix}-{number}"
 
 
 class Item(models.Model):
@@ -187,14 +222,7 @@ class Item(models.Model):
             super().save(**kwargs)
             return
         with transaction.atomic():
-            # Increment first, then read: the UPDATE takes the write lock, which makes
-            # allocation atomic on SQLite too, where select_for_update is a no-op.
-            Project.objects.filter(pk=self.project_id).update(next_number=F("next_number") + 1)
-            prefix, next_number = Project.objects.values_list("key_prefix", "next_number").get(
-                pk=self.project_id
-            )
-            self.number = next_number - 1
-            self.key = f"{prefix}-{self.number}"
+            self.number, self.key = allocate_key(self.project_id)
             super().save(**kwargs)
 
     def full_clean(self, exclude=None, **kwargs):
@@ -206,9 +234,25 @@ class Item(models.Model):
     def clean(self):
         if self._state.adding:
             return
-        stored = Item.objects.filter(pk=self.pk).values_list("project_id", flat=True).first()
-        if stored is not None and stored != self.project_id:
-            raise ValidationError({"project": "An item cannot move to another project."})
+        stored = Item.objects.filter(pk=self.pk).values_list("project_id", "key").first()
+        if stored is not None and stored[0] != self.project_id and stored[1] == self.key:
+            raise ValidationError(
+                {"project": "An item that moves to another project needs a key from that project."}
+            )
+
+
+class ItemKeyAlias(models.Model):
+    """A key an item had before it moved to another project; it still finds the item."""
+
+    key = models.CharField(max_length=20, unique=True)
+    item = models.ForeignKey(Item, on_delete=models.CASCADE, related_name="key_aliases")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["created_at", "id"]
+
+    def __str__(self):
+        return self.key
 
 
 class Note(models.Model):

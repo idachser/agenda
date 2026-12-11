@@ -1,11 +1,22 @@
+import importlib
 from datetime import UTC, datetime
 
 import pytest
+from django.apps import apps
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError
 from django.db.models.deletion import ProtectedError
 
-from backlog.models import STATUS_RULES, Item, ItemType, Project, Status
+from backlog.models import (
+    INBOX_SLUG,
+    STATUS_RULES,
+    Item,
+    ItemKeyAlias,
+    ItemType,
+    Project,
+    Status,
+    allocate_key,
+)
 
 pytestmark = pytest.mark.django_db
 
@@ -167,3 +178,86 @@ def test_updated_at_written_with_update_fields():
 def test_every_status_has_a_rule_in_column_order():
     assert list(STATUS_RULES) == Status.values
     assert all(rule.strip() for rule in STATUS_RULES.values())
+
+
+# --- inbox and moved items ---
+
+
+def test_migration_creates_the_inbox():
+    inbox = Project.objects.get(slug=INBOX_SLUG)
+    assert (inbox.name, inbox.key_prefix, inbox.archived) == ("Inbox", "INBOX", False)
+
+
+@pytest.mark.parametrize("changes", [{"archived": True}, {"slug": "later"}])
+def test_empty_inbox_cannot_be_archived_or_renamed(changes):
+    inbox = Project.objects.get(slug=INBOX_SLUG)
+    for name, value in changes.items():
+        setattr(inbox, name, value)
+    with pytest.raises(ValidationError) as exc:
+        inbox.full_clean()
+    assert set(exc.value.message_dict) == set(changes)
+
+
+def test_inbox_name_and_color_can_change():
+    inbox = Project.objects.get(slug=INBOX_SLUG)
+    inbox.name, inbox.color = "Someday", "#123456"
+    inbox.full_clean()
+
+
+def moved_away(slug="foo"):
+    """A project whose only item now lives elsewhere under a new key, the old one an alias."""
+    project = make_project(slug)
+    item = make_item(project)
+    ItemKeyAlias.objects.create(key=item.key, item=item)
+    item.project = make_project("elsewhere")
+    item.number, item.key = allocate_key(item.project.pk)
+    item.save()
+    return project
+
+
+def test_prefix_of_old_keys_is_not_derived_again():
+    moved_away("foo").delete()
+    assert make_project("foo").key_prefix == "FOO2"
+
+
+def test_prefix_of_old_keys_cannot_be_set_again():
+    moved_away("foo")
+    other = Project(name="Bar", slug="bar", key_prefix="FOO")
+    with pytest.raises(ValidationError, match="Old keys"):
+        other.full_clean()
+
+
+def test_project_change_needs_a_new_key():
+    item = make_item(make_project())
+    item.project = make_project("shop")
+    with pytest.raises(ValidationError, match="needs a key"):
+        item.full_clean()
+
+
+create_inbox = importlib.import_module("backlog.migrations.0006_inbox").create_inbox
+
+
+def test_inbox_migration_adopts_an_existing_project():
+    Project.objects.filter(slug=INBOX_SLUG).delete()
+    old = make_project("Inbox", key_prefix="INB", archived=True)
+    create_inbox(apps, None)
+    old.refresh_from_db()
+    assert (old.slug, old.archived, Project.objects.filter(slug__iexact="inbox").count()) == (
+        "inbox",
+        False,
+        1,
+    )
+
+
+def test_inbox_migration_prefers_the_exact_slug():
+    other = make_project("Inbox", key_prefix="INB", archived=True)
+    create_inbox(apps, None)
+    other.refresh_from_db()
+    assert (other.slug, other.archived) == ("Inbox", True)
+
+
+def test_inbox_migration_refuses_a_taken_prefix():
+    Project.objects.filter(slug=INBOX_SLUG).delete()
+    make_project("my-inbox")
+    with pytest.raises(RuntimeError, match="'my-inbox' uses the key prefix INBOX"):
+        create_inbox(apps, None)

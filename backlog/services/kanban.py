@@ -3,7 +3,7 @@
 from django.db.models import Count, Q
 from django.utils import timezone
 
-from backlog.models import STALE_AFTER, STATUS_RULES, Item, Project, Status
+from backlog.models import INBOX_SLUG, STALE_AFTER, STATUS_RULES, Item, Project, Status
 from backlog.services.base import InvalidInput, NotFound
 from backlog.services.items import _get_item, list_items
 
@@ -87,15 +87,20 @@ def done_rest(from_key, project=None, waiting_for_me=None, type=None):
 
 
 def sidebar():
-    """Active projects with their open (not done) item count, and the open waiting count."""
+    """The Inbox and the other active projects, and the open waiting count.
+
+    Each project carries its open (not done) item count as `open_count`.
+    """
     projects = list(
         Project.objects.filter(archived=False).annotate(
             open_count=Count("items", filter=~Q(items__status=Status.DONE))
         )
     )
+    inbox = next((project for project in projects if project.slug == INBOX_SLUG), None)
+    projects = [project for project in projects if project is not inbox]
     waiting = (
         Item.objects.filter(project__archived=False, waiting_for_me=True)
         .exclude(status=Status.DONE)
         .count()
     )
-    return {"projects": projects, "waiting": waiting}
+    return {"inbox": inbox, "projects": projects, "waiting": waiting}

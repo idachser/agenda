@@ -16,7 +16,7 @@ from backlog.oauth import store
 from backlog.tests.test_asgi import INITIALIZE, MCP_HEADERS
 from config.asgi import build_application
 
-pytestmark = pytest.mark.django_db(transaction=True)
+pytestmark = pytest.mark.django_db(transaction=True, serialized_rollback=True)
 
 PUBLIC_URL = "https://agenda.test"
 RESOURCE = f"{PUBLIC_URL}/mcp"

@@ -11,7 +11,7 @@ from backlog import services
 from backlog.models import ApiToken
 from config.asgi import build_application
 
-pytestmark = pytest.mark.django_db(transaction=True)
+pytestmark = pytest.mark.django_db(transaction=True, serialized_rollback=True)
 
 INITIALIZE = {
     "jsonrpc": "2.0",
@@ -90,7 +90,8 @@ def test_mcp_calls_a_tool_with_a_token(client, token):
     assert response.status_code == 200, response.text
     result = response.json()["result"]
     assert not result.get("isError")
-    assert json.loads(result["content"][0]["text"]) == {"projects": []}
+    projects = json.loads(result["content"][0]["text"])["projects"]
+    assert [project["slug"] for project in projects] == ["inbox"]
 
 
 def test_database_error_during_token_check_is_a_500(token):
